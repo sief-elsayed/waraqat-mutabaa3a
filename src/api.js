@@ -796,6 +796,17 @@ function canCreateCodeFor(user, target) {
   return false;
 }
 
+// قيمة الكود تظهر لصاحب الحساب، ولمين عمله، وللأدمن، ولقائد المجموعة على طلابه
+function codeVisible(user, c) {
+  if (user.role === 'admin') return true;
+  if (Number(c.created_by) === Number(user.id)) return true;
+  if (Number(c.user_id) === Number(user.id)) return true;
+  if ((user.role === 'leader' || user.role === 'supervisor') && c.role === 'student') {
+    return Number(c.group_id) === Number(user.group_id);
+  }
+  return false;
+}
+
 async function codeRows(user) {
   const rows = (await db.prepare(
       `SELECT c.*, u.name, u.role, u.group_id, g.name AS group_name, cb.name AS created_by_name
@@ -808,14 +819,14 @@ async function codeRows(user) {
     .filter((c) => {
       if (c.role === 'admin') return false; // مفيش كود لحساب أدمن، حتى للأدمن نفسه
       if (user.role === 'admin') return true;
-      const mine = Number(c.created_by) === Number(user.id);
-      if (user.role === 'supervisor') {
-        // المشرف العام: الأكواد اللي عملها + أكواد الطلاب. مش بيشوف أكواد قادة ولا مشرفين تانيين.
-        return mine || c.role === 'student';
-      }
-      if (user.role === 'leader') {
-        // القائد: الأكواد اللي عملها + أكواد طلاب مجموعته بس.
-        return mine || (c.role === 'student' && Number(c.group_id) === Number(user.group_id));
+      if (user.role === 'supervisor' || user.role === 'leader') {
+        // اللي عمله بنفسه (لأي حد) + كوده هو + أكواد طلاب مجموعته.
+        // مش بيشوف أكواد قادة/مشرفين تانيين ولا طلاب مجموعة تانية خالص.
+        return (
+          Number(c.created_by) === Number(user.id) ||
+          Number(c.user_id) === Number(user.id) ||
+          (c.role === 'student' && Number(c.group_id) === Number(user.group_id))
+        );
       }
       return false;
     });
@@ -823,8 +834,8 @@ async function codeRows(user) {
     id: c.id,
     // قيمة الكود بتظهر لصاحبه وللأدمن بس — غير كده بتتمسك (••••) عشان الشاشة تفضل مفيدة
     // من غير ما حد يقرأ كود حد تاني وياخد جلسة بيه.
-    code: user.role === 'admin' || Number(c.created_by) === Number(user.id) ? c.code : '••••',
-    masked: !(user.role === 'admin' || Number(c.created_by) === Number(user.id)),
+    code: codeVisible(user, c) ? c.code : '••••',
+    masked: !codeVisible(user, c),
     person: c.name,
     role: c.role,
     role_label: D.ROLE_LABELS[c.role] || c.role,
