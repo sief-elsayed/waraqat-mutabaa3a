@@ -29,6 +29,59 @@ const S = {
   tick: null,
 };
 
+/* --------------------------------------------------- تثبيت التطبيق (PWA) */
+
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+});
+
+function isStandalone() {
+  try {
+    return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function isIOS() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function installDismissed() {
+  try {
+    return localStorage.getItem('install_dismissed') === '1';
+  } catch (_) {
+    return false;
+  }
+}
+
+function installCard() {
+  if (isStandalone() || installDismissed()) return '';
+  const ios = isIOS();
+  return `<div class="card install-card">
+    <div class="inst-head"><span class="bar"></span>ثبّت التطبيق على شاشتك</div>
+    <div class="inst-body">${
+      ios
+        ? 'من سفاري: اضغط زرار المشاركة في شريط المتصفح تحت، وبعدها «إضافة إلى الشاشة الرئيسية».'
+        : deferredInstall
+          ? 'هيتضاف كأيقونة زي أي تطبيق، ويفتح من غير شريط المتصفح.'
+          : 'من قايمة المتصفح (⋮) اختار «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».'
+    }</div>
+    <div class="btn-row end">
+      ${deferredInstall ? '<button class="btn small" data-act="install-app">تثبيت</button>' : ''}
+      <button class="btn small outline" data-act="install-dismiss">مش دلوقتي</button>
+    </div>
+  </div>`;
+}
+
+function offlineBanner() {
+  if (navigator.onLine) return '';
+  return `<div class="banner warn"><div class="b-head"><span class="bar"></span>مفيش نت</div>
+    <div class="b-body">التطبيق فاتح من النسخة المخزنة. أي تسجيل جديد محتاج نت عشان يتسجل.</div></div>`;
+}
+
 /* --------------------------------------------------------------- utilities */
 
 function esc(v) {
@@ -219,7 +272,7 @@ async function renderHome() {
   S.today = d.today;
   S.home = d;
   const u = S.me;
-  let body = '';
+  let body = offlineBanner() + installCard();
 
   const pinned = d.unread.filter((m) => m.pinned);
   if (pinned.length) {
@@ -1465,6 +1518,22 @@ async function onClick(e) {
     }
     if (act === 'week-system') { S.week.system = el.value; return renderReport(); }
     if (act === 'stu-edit') { S.group.editing = Number(el.dataset.student); return renderGroup(); }
+    if (act === 'retry-online') { location.reload(); return; }
+    if (act === 'install-app') {
+      if (!deferredInstall) return;
+      deferredInstall.prompt();
+      const choice = await deferredInstall.userChoice.catch(() => null);
+      deferredInstall = null;
+      if (choice && choice.outcome === 'accepted') {
+        toast('اتثبّت ✓');
+        return renderHome();
+      }
+      return;
+    }
+    if (act === 'install-dismiss') {
+      try { localStorage.setItem('install_dismissed', '1'); } catch (_) {}
+      return renderHome();
+    }
     if (act === 'stu-report') { S.sr.id = Number(el.dataset.student); S.sr.offset = 0; return go('student'); }
     if (act === 'sr-prev-student') { S.sr.id = Number(el.dataset.id); S.sr.offset = 0; return renderStudentReport(); }
     if (act === 'sr-next-student') { S.sr.id = Number(el.dataset.id); S.sr.offset = 0; return renderStudentReport(); }
@@ -1825,8 +1894,25 @@ async function boot() {
     if (me.settings && me.settings.theme) document.documentElement.dataset.theme = me.settings.theme;
     await go(bootView() || 'home');
   } catch (e) {
+    if (!navigator.onLine) return renderOffline();
     renderLogin();
   }
 }
+
+function renderOffline() {
+  document.body.className = 'view-login';
+  appEl.innerHTML = `<div class="offline-wrap">
+    <img class="logo" src="/logo.svg" alt="">
+    <div class="card">
+      <div class="inst-head"><span class="bar"></span>مفيش نت</div>
+      <div class="inst-body">التطبيق محتاج نت عشان يجيب بياناتك. لو النت رجع، اضغط «جرب تاني».</div>
+      <div class="btn-row end"><button class="btn small" data-act="retry-online">جرب تاني</button></div>
+    </div>
+  </div>`;
+}
+
+window.addEventListener('offline', () => {
+  if (S.view === 'home') toast('النت قطع — التسجيل محتاج نت');
+});
 
 boot();
