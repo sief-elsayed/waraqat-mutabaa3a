@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS groups (
   id         {{PK}},
   name       TEXT NOT NULL,
   grade      TEXT,
+  system     TEXT,
+  section    TEXT,
   created_at TEXT
 );
 
@@ -40,6 +42,8 @@ CREATE TABLE IF NOT EXISTS users (
   role       TEXT NOT NULL CHECK (role IN ('student','leader','supervisor','admin')),
   group_id   {{BIGINT}} REFERENCES groups(id) ON DELETE SET NULL,
   stage      TEXT,
+  system     TEXT,
+  section    TEXT,
   phone      TEXT,
   active     INTEGER NOT NULL DEFAULT 1,
   created_at TEXT
@@ -95,7 +99,85 @@ CREATE TABLE IF NOT EXISTS subjects (
   kind                  TEXT NOT NULL CHECK (kind IN ('religious','worldly')),
   weekly_target_minutes INTEGER NOT NULL DEFAULT 0,
   sort                  INTEGER NOT NULL DEFAULT 0,
-  active                INTEGER NOT NULL DEFAULT 1
+  active                INTEGER NOT NULL DEFAULT 1,
+  system                TEXT NOT NULL DEFAULT 'all',
+  grade                 TEXT,
+  section               TEXT,
+  counts_total          INTEGER NOT NULL DEFAULT 1,
+  hidden                INTEGER NOT NULL DEFAULT 0,
+  catalog_seed          INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS units (
+  id         {{PK}},
+  subject_id {{BIGINT}} NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  title      TEXT NOT NULL,
+  sort       INTEGER NOT NULL DEFAULT 0,
+  active     INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS lessons (
+  id      {{PK}},
+  unit_id {{BIGINT}} NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+  title   TEXT NOT NULL,
+  note    TEXT,
+  sort    INTEGER NOT NULL DEFAULT 0,
+  active  INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS questions (
+  id         {{PK}},
+  subject_id {{BIGINT}} NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  lesson_id  {{BIGINT}} REFERENCES lessons(id) ON DELETE SET NULL,
+  type       TEXT NOT NULL CHECK (type IN ('mcq','tf','short')),
+  text       TEXT NOT NULL,
+  options    TEXT,
+  answer     TEXT,
+  mark       INTEGER NOT NULL DEFAULT 1,
+  active     INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS exams (
+  id                 {{PK}},
+  subject_id         {{BIGINT}} NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  title              TEXT NOT NULL,
+  time_limit_minutes INTEGER NOT NULL DEFAULT 20,
+  active             INTEGER NOT NULL DEFAULT 1,
+  created_by         {{BIGINT}} REFERENCES users(id) ON DELETE SET NULL,
+  created_at         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS exam_questions (
+  id          {{PK}},
+  exam_id     {{BIGINT}} NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+  question_id {{BIGINT}} NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  sort        INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (exam_id, question_id)
+);
+
+CREATE TABLE IF NOT EXISTS attempts (
+  id             {{PK}},
+  exam_id        {{BIGINT}} NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+  student_id     {{BIGINT}} NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  started_at     TEXT,
+  submitted_at   TEXT,
+  answers        TEXT NOT NULL DEFAULT '[]',
+  score          {{REAL}} NOT NULL DEFAULT 0,
+  auto_score     {{REAL}} NOT NULL DEFAULT 0,
+  manual_pending INTEGER NOT NULL DEFAULT 0,
+  status         TEXT NOT NULL DEFAULT 'open'
+);
+
+CREATE INDEX IF NOT EXISTS idx_units_subject ON units (subject_id, sort);
+CREATE INDEX IF NOT EXISTS idx_lessons_unit ON lessons (unit_id, sort);
+CREATE INDEX IF NOT EXISTS idx_questions_subject ON questions (subject_id, active);
+CREATE INDEX IF NOT EXISTS idx_exams_subject ON exams (subject_id, active);
+CREATE INDEX IF NOT EXISTS idx_attempts_exam ON attempts (exam_id, student_id);
+
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT
 );
 
 CREATE TABLE IF NOT EXISTS subject_logs (
@@ -507,6 +589,18 @@ async function bootstrap() {
   await addColumnIfMissing('groups', 'grade', 'grade TEXT');
   await addColumnIfMissing('sheets', 'manual_hours', 'manual_hours {{REAL}}'.replace('{{REAL}}', db.engine === 'postgres' ? 'DOUBLE PRECISION' : 'REAL'));
   await addColumnIfMissing('sheets', 'timer_minutes', 'timer_minutes INTEGER NOT NULL DEFAULT 0');
+  // موديل المواد الجديد: نظام + صف + شعبة + هل بتتحسب في المجموع
+  await addColumnIfMissing('groups', 'system', 'system TEXT');
+  await addColumnIfMissing('groups', 'section', 'section TEXT');
+  await addColumnIfMissing('users', 'system', 'system TEXT');
+  await addColumnIfMissing('users', 'section', 'section TEXT');
+  await addColumnIfMissing('subjects', 'system', "system TEXT NOT NULL DEFAULT 'all'");
+  await addColumnIfMissing('subjects', 'grade', 'grade TEXT');
+  await addColumnIfMissing('subjects', 'section', 'section TEXT');
+  await addColumnIfMissing('subjects', 'counts_total', 'counts_total INTEGER NOT NULL DEFAULT 1');
+  await addColumnIfMissing('subjects', 'hidden', 'hidden INTEGER NOT NULL DEFAULT 0');
+  // catalog_seed = 1 يعني الصف ده من كتالوج البذور (مش مادة قديمة ولا مادة عملها الأدمن)
+  await addColumnIfMissing('subjects', 'catalog_seed', 'catalog_seed INTEGER NOT NULL DEFAULT 0');
 }
 
 module.exports = { db, bootstrap, ENGINE, SCHEMA_SQL, toPgSql, toPgSchema, toSqliteSchema };

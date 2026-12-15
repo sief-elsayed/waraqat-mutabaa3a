@@ -27,12 +27,13 @@ const DEMO_CODES = [
 ];
 
 // هيكل المجموعات: مجموعة لتالتة ثانوي، اتنين لتانية، اتنين لأولى
+// المعهد فيه التلات أنظمة مع بعض، فالمجموعات موزعة عليهم
 const GROUP_PLAN = [
-  { key: 'g3', name: 'ثالثة ثانوي', grade: 'ثالثة ثانوي', leader: 'أ. خالد إبراهيم' },
-  { key: 'g2a', name: 'ثانية ثانوي أ', grade: 'ثانية ثانوي', leader: 'أ. أحمد سامي فؤاد' },
-  { key: 'g2b', name: 'ثانية ثانوي ب', grade: 'ثانية ثانوي', leader: 'أ. محمود فتحي' },
-  { key: 'g1a', name: 'أولى ثانوي أ', grade: 'أولى ثانوي', leader: 'أ. مصطفى كامل' },
-  { key: 'g1b', name: 'أولى ثانوي ب', grade: 'أولى ثانوي', leader: 'أ. طارق عبد العزيز' },
+  { key: 'g3', name: 'ثالثة ثانوي', grade: 'ثالثة ثانوي', system: 'عام', section: 'علوم', leader: 'أ. خالد إبراهيم' },
+  { key: 'g2a', name: 'ثانية ثانوي أ', grade: 'ثانية ثانوي', system: 'عام', section: 'علمي', leader: 'أ. أحمد سامي فؤاد' },
+  { key: 'g2b', name: 'ثانية ثانوي ب', grade: 'ثانية ثانوي', system: 'بكالوريا', section: 'الطب وعلوم الحياة', leader: 'أ. محمود فتحي' },
+  { key: 'g1a', name: 'أولى ثانوي أ', grade: 'أولى ثانوي', system: 'أزهر', section: 'علمي', leader: 'أ. مصطفى كامل' },
+  { key: 'g1b', name: 'أولى ثانوي ب', grade: 'أولى ثانوي', system: 'أزهر', section: 'بكالوريا أزهرية', leader: 'أ. طارق عبد العزيز' },
 ];
 
 const STUDENT_PLAN = [
@@ -43,16 +44,80 @@ const STUDENT_PLAN = [
   ['g1b', ['بلال شريف', 'مروان خليل', 'أيمن صلاح', 'نادر فوزي']],
 ];
 
-// مواد المذاكرة لازم تكون موجودة دايمًا (مش جزء من البيانات التجريبية)
-async function ensureSubjects() {
-  const subjRow = await db.prepare('SELECT COUNT(*) AS n FROM subjects').get();
-  const n = Number(subjRow ? subjRow.n : 0);
-  if (n > 0) return;
-  const ins = db.prepare('INSERT INTO subjects (name, kind, weekly_target_minutes, sort) VALUES (?,?,?,?)');
-  for (let i = 0; i < D.DEFAULT_SUBJECTS.length; i++) {
-    const s = D.DEFAULT_SUBJECTS[i];
-    await ins.run(s.name, s.kind, s.weekly_target_minutes, i);
+// كتالوج المواد: بيتزرع ويتصلّح بنفسه.
+// الحارس الوحيد هو عدد صفوف الكتالوج نفسها (catalog_seed = 1) — مش عمود nullable
+// ولا نسخة مخزّنة، عشان قاعدة بيانات اتختمت غلط تصلّح نفسها في أول بوت.
+const SUBJECT_MODEL_VERSION = '3';
+
+async function getMeta(key) {
+  const row = await db.prepare('SELECT value FROM meta WHERE key = ?').get(key);
+  return row ? row.value : null;
+}
+async function setMeta(key, value) {
+  await db.prepare(
+    `INSERT INTO meta (key, value) VALUES (?,?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value`
+  ).run(key, String(value));
+}
+
+async function catalogCount() {
+  const row = await db.prepare('SELECT COUNT(*) AS n FROM subjects WHERE catalog_seed = 1').get();
+  return Number(row ? row.n : 0);
+}
+
+async function insertCatalog() {
+  const list = D.SUBJECT_DEFAULTS;
+  const ins = db.prepare(
+    'INSERT INTO subjects (name, kind, weekly_target_minutes, sort, active, system, grade, section, counts_total, hidden, catalog_seed) VALUES (?,?,?,?,1,?,?,?,?,?,1)'
+  );
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    await ins.run(s.name, s.kind, s.weekly_target_minutes, i, s.system, s.grade, s.section, s.counts_total, s.hidden || 0);
   }
+}
+
+async function ensureSubjects() {
+  const expected = D.SUBJECT_DEFAULTS.length;
+  let have = await catalogCount();
+
+  if (have === expected) {
+    // الكتالوج موجود. بنقفل أي صفوف قديمة (بذرة v7 اللي اتعملها backfill لـ system='all')
+    // حتى لو حد شغّلها تاني — عشان الطالب ميشوفش ١١ مادة قديمة مع الـ٢٢٧ الجديدة.
+    const off = await db.prepare(
+      "UPDATE subjects SET active = 0 WHERE catalog_seed = 0 AND system = 'all' AND grade IS NULL AND section IS NULL AND active = 1"
+    ).run();
+    const stamp = await getMeta('subject_model');
+    if (stamp !== SUBJECT_MODEL_VERSION) await setMeta('subject_model', SUBJECT_MODEL_VERSION);
+    return { repaired: false, count: have, expected, legacy_closed: off.changes || 0 };
+  }
+
+  // كتالوج ناقص أو مش موجود (قاعدة قديمة، أو بذرة جزئية): نمسح صفوف الكتالوج ونعيد زرعها.
+  // المواد اللي عملها الأدمن (catalog_seed = 0) مش بتتمسح.
+  if (have > 0) {
+    await db.prepare('DELETE FROM subjects WHERE catalog_seed = 1').run();
+    have = 0;
+  }
+
+  try {
+    await db.tx(insertCatalog);
+  } catch (err) {
+    // على Postgres الترانزاكشن مش مضمون يلف كل الإدخالات، فبنعيد المحاولة صف صف
+    // وبعدها بنتحقق من العدد قبل ما نختم.
+    await insertCatalog();
+  }
+
+  const after = await catalogCount();
+  if (after !== expected) {
+    throw new Error(`كتالوج المواد ناقص: ${after} من ${expected} — مش هختم النسخة.`);
+  }
+
+  // المواد القديمة (بذرة v7 المسطحة اللي اتعملها backfill لـ system='all') بتتقفل مش بتتمسح
+  const off = await db.prepare(
+    "UPDATE subjects SET active = 0 WHERE catalog_seed = 0 AND system = 'all' AND grade IS NULL AND section IS NULL AND active = 1"
+  ).run();
+
+  await setMeta('subject_model', SUBJECT_MODEL_VERSION);
+  return { repaired: true, count: after, expected, legacy_closed: off.changes || 0 };
 }
 
 async function seed({ force = false } = {}) {
@@ -68,13 +133,13 @@ async function seed({ force = false } = {}) {
 
   const today = D.todayStr();
 
-  const insGroup = await db.prepare("INSERT INTO groups (name, grade, created_at) VALUES (?,?,datetime('now'))");
+  const insGroup = await db.prepare("INSERT INTO groups (name, grade, system, section, created_at) VALUES (?,?,?,?,datetime('now'))");
   const insUser = await db.prepare("INSERT INTO users (name, role, group_id, stage, phone, created_at) VALUES (?,?,?,?,?,datetime('now'))");
   const insCode = await db.prepare("INSERT INTO codes (code, user_id, max_uses, created_by, created_at) VALUES (?,?,?,?,datetime('now'))");
 
   const runSeed = () => db.tx(async () => {
     const groupIds = {};
-    for (const g of GROUP_PLAN) groupIds[g.key] = (await insGroup.run(g.name, g.grade)).lastInsertRowid;
+    for (const g of GROUP_PLAN) groupIds[g.key] = (await insGroup.run(g.name, g.grade, g.system, g.section)).lastInsertRowid;
 
     const admin = (await insUser.run('إدارة المعهد', 'admin', null, null, null)).lastInsertRowid;
     const supervisor = (await insUser.run('أ. عبد الرحمن مصطفى', 'supervisor', null, null, '01000000001')).lastInsertRowid;
@@ -94,6 +159,7 @@ async function seed({ force = false } = {}) {
           name: nm,
           group: groupIds[gkey],
           stage: g.grade,
+          ctx: { system: g.system, grade: g.grade, section: g.section },
           skill: skills[si % skills.length],
           id: (await insUser.run(nm, 'student', groupIds[gkey], g.grade, `0110000${String(1000 + si).slice(1)}`)).lastInsertRowid,
         });
@@ -111,7 +177,7 @@ async function seed({ force = false } = {}) {
         timer_minutes=excluded.timer_minutes, sleep_hours=excluded.sleep_hours,
         points=excluded.points, completion=excluded.completion
     `);
-    const subjects = await db.prepare('SELECT * FROM subjects ORDER BY id').all();
+    const allSubjects = await db.prepare('SELECT * FROM subjects WHERE active = 1 ORDER BY id').all();
     const insSubLog = await db.prepare(`
       INSERT INTO subject_logs (student_id, day, subject_id, minutes) VALUES (?,?,?,?)
       ON CONFLICT (student_id, day, subject_id) DO UPDATE SET minutes = subject_logs.minutes + excluded.minutes
@@ -137,8 +203,9 @@ async function seed({ force = false } = {}) {
         const calc = D.computeSheet(items, study, sleep);
         // توزيع ساعات المذاكرة على المواد (ديني/دنيوي) عشان نسب المواد تبان حقيقية
         const totalMin = Math.round(study * 60);
-        const religious = subjects.filter((x) => x.kind === 'religious');
-        const worldly = subjects.filter((x) => x.kind === 'worldly');
+        const mine = allSubjects.filter((x) => D.subjectApplies(st.ctx, x));
+        const religious = mine.filter((x) => x.kind === 'religious');
+        const worldly = mine.filter((x) => x.kind === 'worldly');
         // الديني حوالي 55% من الوقت، والباقي للدنيوي، وكل مادة بتاخد جزء عشوائي
         const relMin = Math.round(totalMin * (0.45 + rnd() * 0.2));
         const distribute = async (list, total) => {
@@ -172,7 +239,7 @@ async function seed({ force = false } = {}) {
     const insAdhkar = await db.prepare(`INSERT INTO adhkar_logs (student_id, day, adhkar, count, target) VALUES (?,?,?,?,?)
       ON CONFLICT (student_id, day, adhkar) DO UPDATE SET count = excluded.count, target = excluded.target`);
     const insReview = await db.prepare("INSERT INTO review_items (student_id, title, subject_id, note, created_at) VALUES (?,?,?,?,datetime('now'))");
-    const subjectsAll = await db.prepare('SELECT * FROM subjects ORDER BY id').all();
+    const subjectsAll = allSubjects;
     const reviewBank = [
       { title: 'سورة البقرة: أول 20 آية', subject: 'قرآن' },
       { title: 'أحكام الطهارة — باب الوضوء', subject: 'فقه' },
@@ -221,17 +288,12 @@ async function seed({ force = false } = {}) {
     // رسايل تجريبية
     const insMsg = await db.prepare('INSERT INTO messages (from_id, to_id, body, pinned, created_at, read_at) VALUES (?,?,?,?,?,?)');
     const ago = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
-    // النداء باسم المستلم الحقيقي، مش اسم ثابت، عشان الرسالة تفضل صح لو ترتيب الطلبة اتغيّر
-    const first = (name) => String(name || '').trim().split(' ')[0];
-    const s0 = first(students[0].name);
-    const s1 = first(students[1].name);
-    const s3 = first(students[3].name);
-    await insMsg.run(leaderIds.g2a, students[0].id, `بارك الله فيك يا ${s0} على اجتهادك الأسبوع ده، كمّل كده.`, 0, ago(30), ago(20));
+    await insMsg.run(leaderIds.g2a, students[0].id, 'بارك الله فيك يا يوسف على اجتهادك الأسبوع ده، كمّل كده.', 0, ago(30), ago(20));
     await insMsg.run(students[2].id, leaderIds.g2a, 'أستاذ أحمد، أنا مسافر يوم الجمعة، ممكن أقدّم ورد الخميس؟', 0, ago(9), null);
-    await insMsg.run(supervisor, students[0].id, `يا ${s0}، لاحظت إن الورد ناقص الأسبوع ده. عايز أشوفك بكرة بعد العصر في المسجد.`, 1, ago(3), null);
-    await insMsg.run(supervisor, students[3].id, `يا ${s3}، ساعات المذاكرة عندك أقل من 6 ساعات أغلب الأيام. ابدأ النهارده بساعتين زيادة.`, 1, ago(4), null);
+    await insMsg.run(supervisor, students[0].id, 'يا يوسف، لاحظت إن الورد ناقص الأسبوع ده. عايز أشوفك بكرة بعد العصر في المسجد.', 1, ago(3), null);
+    await insMsg.run(supervisor, students[3].id, 'يا زياد، ساعات المذاكرة عندك أقل من 6 ساعات أغلب الأيام. ابدأ النهارده بساعتين زيادة.', 1, ago(4), null);
     await insMsg.run(leaderIds.g2a, supervisor, 'المشرف العام، زياد طارق عنده تقصير في المذاكرة الأسبوع ده، محتاج متابعة من حضرتك.', 0, ago(26), ago(25));
-    await insMsg.run(leaderIds.g3, students[1].id, `${s1}، أنت غايب عن الورد من 3 أيام. إيه اللي حصل؟`, 0, ago(50), null);
+    await insMsg.run(leaderIds.g3, students[1].id, 'حسن، أنت غايب عن الورد من 3 أيام. إيه اللي حصل؟', 0, ago(50), null);
 
     return { seeded: true, groups: GROUP_PLAN.length, users: 3 + GROUP_PLAN.length + students.length, subjects: subjectsAll.length };
   });

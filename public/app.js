@@ -3,6 +3,8 @@
 /* ورقة المتابعة — واجهة الموبايل (HTML/CSS/JS عادي، من غير أي build step) */
 
 const appEl = document.getElementById('app');
+// شاشات المنهج والامتحانات لسه بتتراجع — بتتفتح لما يبقى جاهز
+const LEARN_UI = false;
 const toastEl = document.getElementById('toast');
 
 const S = {
@@ -11,10 +13,14 @@ const S = {
   today: null,
   view: 'home',
   sheet: { date: null, studentId: null },
-  week: { offset: 0, group: 'all', grade: 'all', sort: { key: 'points', dir: 'desc' } },
+  week: { offset: 0, group: 'all', grade: 'all', system: 'all', sort: { key: 'points', dir: 'desc' } },
   msg: { to: '', draft: '' },
-  group: { filter: 'all' },
+  group: { filter: 'all', editing: null },
   codes: { data: null, newCode: null },
+  subj: { system: 'عام', grade: 'ثانية ثانوي', section: 'علمي', editing: null, adding: false },
+  cur: { subjectId: null, name: '', tab: 'outline', data: null, editingUnit: null, editingLesson: null, addingUnit: false, addingLesson: null, qForm: null, building: false, picked: {} },
+  exams: { data: null },
+  att: { data: null, timer: null },
   home: null,
   tick: null,
 };
@@ -179,7 +185,9 @@ function tabsHtml() {
   ];
   const pills = [['report', 'التقرير']];
   if (S.me.role !== 'student') pills.push(['group', 'المجموعة']);
+  if (LEARN_UI && S.me.role === 'student') pills.push(['exams', 'الامتحانات']);
   if (S.me.role !== 'student') pills.push(['codes', 'الأكواد']);
+  if (S.me.role === 'admin' || S.me.role === 'supervisor') pills.push(['subjects', 'المواد']);
   return `
     <nav class="tabs">
       ${tabs.map(([v, l]) => `<button class="tab ${S.view === v ? 'active' : ''}" data-act="go" data-view="${v}">${l}</button>`).join('')}
@@ -518,7 +526,7 @@ const SORT_LABELS = {
 
 async function renderReport() {
   loading();
-  const qs = new URLSearchParams({ week_offset: String(S.week.offset), group: S.week.group, grade: S.week.grade });
+  const qs = new URLSearchParams({ week_offset: String(S.week.offset), group: S.week.group, grade: S.week.grade, system: S.week.system || 'all' });
   const d = await api('/api/weekly?' + qs.toString());
   S.week.data = d;
 
@@ -531,6 +539,14 @@ async function renderReport() {
         <button class="btn small outline" data-act="week-next" ${d.week_offset >= 0 ? 'disabled' : ''}>الأسبوع الجاي ›</button>
         <button class="btn small outline" data-act="week-now">الأسبوع الحالي</button>
       </div>`;
+  if (d.can_filter_group && d.systems && d.systems.length) {
+    body += `<div class="field"><label>النظام</label>
+        <select class="input" data-act="week-system">
+          <option value="all" ${(S.week.system || 'all') === 'all' ? 'selected' : ''}>كل الأنظمة</option>
+          ${d.systems.map((g) => `<option value="${esc(g.system)}" ${S.week.system === g.system ? 'selected' : ''}>${esc(g.system)}</option>`).join('')}
+        </select>
+      </div>`;
+  }
   if (d.can_filter_group && d.grades && d.grades.length) {
     body += `<div class="form-grid">
       <div class="field"><label>الصف</label>
@@ -554,7 +570,7 @@ async function renderReport() {
       </select></div>`;
   }
   body += `<div class="btn-row end">
-      <a class="btn small outline" href="/api/weekly.csv?week_offset=${d.week_offset}&group=${encodeURIComponent(S.week.group)}&grade=${encodeURIComponent(S.week.grade)}" download>⬇ تحميل CSV</a>
+      <a class="btn small outline" href="/api/weekly.csv?week_offset=${d.week_offset}&group=${encodeURIComponent(S.week.group)}&grade=${encodeURIComponent(S.week.grade)}&system=${encodeURIComponent(S.week.system || 'all')}" download>⬇ تحميل CSV</a>
     </div>
     <div class="hint">الأسبوع من السبت للجمعة · اضغط على عنوان العمود للترتيب<br>
       ${d.partial
@@ -765,10 +781,41 @@ async function renderGroup() {
         <div class="btn-row acts">
           <button class="btn small outline" data-act="open-sheet" data-student="${s.id}">الورقة</button>
           <button class="btn small outline" data-act="open-msg" data-student="${s.id}">رسالة</button>
+          ${S.me.role === 'admin' ? `<button class="btn small outline" data-act="stu-edit" data-student="${s.id}">تعديل</button>` : ''}
           ${S.me.role === 'leader' ? `<button class="btn small danger" data-act="escalate" data-student="${s.id}">تصعيد</button>` : ''}
         </div>
       </div>`).join('') : '<div class="empty">مفيش طلاب</div>'}
   </div>`;
+
+  const ed = S.group.editing && d.students.find((x) => x.id === Number(S.group.editing));
+  if (ed) {
+    const secs = (S.config.sectionsBySystemGrade || {})[(ed.system || 'عام') + '|' + (ed.stage || '')] || [];
+    body += `<div class="card">
+      ${secTitle('تعديل بيانات ' + ed.name, 'النظام والصف والشعبة')}
+      <div class="field"><label>الاسم</label><input class="input" id="u-name" value="${esc(ed.name)}"></div>
+      <div class="form-grid three">
+        <div class="field"><label>النظام</label>
+          <select class="input" id="u-system" data-act="u-system">
+            ${(S.config.systems || []).map((x) => `<option value="${esc(x)}" ${x === ed.system ? 'selected' : ''}>${esc(x)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>الصف</label>
+          <select class="input" id="u-stage" data-act="u-stage">
+            ${(S.config.grades || []).map((x) => `<option value="${esc(x)}" ${x === ed.stage ? 'selected' : ''}>${esc(x)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>الشعبة</label>
+          <select class="input" id="u-section">
+            <option value="" ${!ed.section ? 'selected' : ''}>زي المجموعة</option>
+            ${secs.map((x) => `<option value="${esc(x)}" ${x === ed.section ? 'selected' : ''}>${esc(x)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="hint">لو غيّرت النظام أو الشعبة، مواد الطالب بتتغيّر على طول، وكل اللي سجّله قبل كده بيفضل في تاريخه.</div>
+      <div class="btn-row end"><button class="btn small" data-act="stu-save" data-student="${ed.id}">حفظ</button>
+        <button class="btn small outline" data-act="stu-cancel">إلغاء</button></div>
+    </div>`;
+  }
 
   shell(body);
 }
@@ -790,6 +837,111 @@ function codeItem(c) {
       <button class="btn small danger" data-act="del-code" data-id="${c.id}">حذف</button>
     </div>
   </div>`;
+}
+
+/* ------------------------------------------------------------- إدارة المواد */
+
+function subjFilters(d) {
+  const sys = S.subj.system;
+  const grade = S.subj.grade;
+  const secs = (d.sectionsBySystemGrade || {})[sys + '|' + grade] || [];
+  if (secs.length && S.subj.section && !secs.includes(S.subj.section)) S.subj.section = secs[0];
+  return `<div class="form-grid three">
+    <div class="field"><label>النظام</label>
+      <select class="input" data-act="subj-system">
+        ${(d.systems || []).map((x) => `<option value="${esc(x)}" ${x === sys ? 'selected' : ''}>${esc(x)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>الصف</label>
+      <select class="input" data-act="subj-grade">
+        ${(d.grades || []).map((x) => `<option value="${esc(x)}" ${x === grade ? 'selected' : ''}>${esc(x)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>الشعبة</label>
+      <select class="input" data-act="subj-section">
+        <option value="" ${!S.subj.section ? 'selected' : ''}>كل الشعب</option>
+        ${secs.map((x) => `<option value="${esc(x)}" ${x === S.subj.section ? 'selected' : ''}>${esc(x)}</option>`).join('')}
+      </select>
+    </div>
+  </div>`;
+}
+
+function subjRow(s) {
+  if (S.subj.editing === s.id) {
+    return `<div class="srow editing" data-id="${s.id}">
+      <div class="field"><label>اسم المادة</label><input class="input" id="e-name-${s.id}" value="${esc(s.name)}"></div>
+      <div class="form-grid">
+        <div class="field"><label>المستهدف الأسبوعي (دقيقة)</label><input class="input" id="e-target-${s.id}" type="number" min="0" max="3000" step="15" value="${s.weekly_target_minutes}"></div>
+        <div class="field"><label>المجموع</label>
+          <select class="input" id="e-total-${s.id}">
+            <option value="1" ${s.counts_total ? 'selected' : ''}>بتتحسب في المجموع</option>
+            <option value="0" ${!s.counts_total ? 'selected' : ''}>خارج المجموع</option>
+          </select>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button class="btn small" data-act="subj-save" data-id="${s.id}">حفظ</button>
+        <button class="btn small outline" data-act="subj-cancel">إلغاء</button>
+        <button class="btn small danger push-end" data-act="subj-hide" data-id="${s.id}">${s.active ? 'إخفاء' : 'إرجاع'}</button>
+      </div>
+    </div>`;
+  }
+  const tags = [];
+  if (s.kind === 'religious') tags.push('حلقة');
+  tags.push(s.counts_total ? 'مجموع' : 'خارج المجموع');
+  if (s.hidden) tags.push('مخفية');
+  if (!s.active) tags.push('موقوفة');
+  const target = s.weekly_target_minutes ? `${num(Math.round((s.weekly_target_minutes / 60) * 10) / 10)} س/أسبوع` : 'بدون مستهدف';
+  return `<div class="srow ${s.active ? '' : 'off'}">
+    <div class="s-main">
+      <b>${esc(s.name)}</b>
+      <span class="s-meta">${esc(target)}${tags.length ? ' · ' + tags.map(esc).join(' · ') : ''}</span>
+    </div>
+    ${LEARN_UI ? `<button class="icon-btn tap" data-act="subj-open" data-id="${s.id}" data-name="${esc(s.name)}" aria-label="المنهج">المنهج</button>` : ''}
+    <button class="icon-btn tap" data-act="subj-edit" data-id="${s.id}" aria-label="تعديل">تعديل</button>
+  </div>`;
+}
+
+async function renderSubjects() {
+  loading();
+  const q = new URLSearchParams({ system: S.subj.system, grade: S.subj.grade });
+  if (S.subj.section) q.set('section', S.subj.section);
+  const d = await api('/api/admin/subjects?' + q.toString());
+  S.subj.data = d;
+
+  const list = (d.subjects || []).filter((x) => x.system === S.subj.system);
+  const shared = (d.subjects || []).filter((x) => x.system === 'all');
+  const active = list.filter((x) => x.active).length;
+
+  let body = `<div class="card">
+    ${secTitle('إدارة المواد', `${active} مادة`)}
+    ${subjFilters(d)}
+    <div class="hint">المواد بتتحدد بالنظام + الصف + الشعبة. أي تعديل هنا بيوصل للطلاب على طول.</div>
+  </div>`;
+
+  body += `<div class="card">
+    <div class="list-head"><span class="lg-title">${esc(S.subj.system)} · ${esc(S.subj.grade)}${S.subj.section ? ' · ' + esc(S.subj.section) : ''}</span>
+      <button class="btn small" data-act="subj-add">＋ مادة</button>
+    </div>
+    ${S.subj.adding ? `<div class="srow editing">
+      <div class="field"><label>اسم المادة الجديدة</label><input class="input" id="n-name" placeholder="مثال: الرياضيات"></div>
+      <div class="form-grid">
+        <div class="field"><label>المستهدف (دقيقة/أسبوع)</label><input class="input" id="n-target" type="number" min="0" step="15" value="120"></div>
+        <div class="field"><label>المجموع</label>
+          <select class="input" id="n-total"><option value="1">بتتحسب في المجموع</option><option value="0">خارج المجموع</option></select>
+        </div>
+      </div>
+      <div class="btn-row"><button class="btn small" data-act="subj-create">أضف</button><button class="btn small outline" data-act="subj-cancel">إلغاء</button></div>
+    </div>` : ''}
+    ${list.length ? list.map(subjRow).join('') : '<div class="empty">مفيش مواد للصف/الشعبة دي — اضغط «＋ مادة» وابدأ.</div>'}
+  </div>`;
+
+  body += `<div class="card">
+    ${secTitle('مواد الحلقة (لكل الأنظمة)')}
+    ${shared.map(subjRow).join('')}
+  </div>`;
+
+  shell(body);
 }
 
 async function renderCodes() {
@@ -832,7 +984,20 @@ async function renderCodes() {
           </select>
         </div>
       </div>
-      <div class="field"><label>الصف / المرحلة (اختياري)</label><input class="input" id="p-stage" placeholder="مثال: ثانية ثانوي"></div>
+      <div class="form-grid">
+        <div class="field"><label>الصف</label>
+          <select class="input" id="p-stage">
+            <option value="">زي المجموعة</option>
+            ${(S.config.grades || []).map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>النظام</label>
+          <select class="input" id="p-system">
+            <option value="">زي المجموعة</option>
+            ${(S.config.systems || []).map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
       <div class="btn-row end"><button class="btn" data-act="create-person">أضف الشخص واعمل كود</button></div>
     </div>`;
   }
@@ -869,7 +1034,18 @@ async function renderCodes() {
             ${d.groups.map((g) => `<option value="${g.id}" ${S.me.group_id && g.id === S.me.group_id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
           </select>
         </div>
-        <div class="field"><label>الصف / المرحلة</label><input class="input" id="s-stage" placeholder="مثال: ثانية ثانوي"></div>
+        <div class="field"><label>الصف</label>
+          <select class="input" id="s-stage">
+            <option value="">زي المجموعة</option>
+            ${(S.config.grades || []).map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>النظام</label>
+          <select class="input" id="s-system">
+            <option value="">زي المجموعة</option>
+            ${(S.config.systems || []).map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}
+          </select>
+        </div>
       </div>
       <div class="btn-row end"><button class="btn" data-act="create-student">أضف الطالب واعمل كود</button></div>
     </div>`;
@@ -1123,6 +1299,14 @@ async function setTheme(theme) {
 
 /* ---------------------------------------------------------------- actions */
 
+function bootView() {
+  try {
+    const v = new URLSearchParams(location.search).get('view');
+    if (v) { history.replaceState(null, '', location.pathname); return v; }
+  } catch (_) {}
+  return null;
+}
+
 async function go(view) {
   S.view = view;
   try {
@@ -1132,6 +1316,10 @@ async function go(view) {
     else if (view === 'report') await renderReport();
     else if (view === 'group') await renderGroup();
     else if (view === 'codes') await renderCodes();
+    else if (view === 'subjects') await renderSubjects();
+    else if (view === 'curriculum') await renderCurriculum();
+    else if (view === 'exams') await renderExams();
+    else if (view === 'attempt') await renderAttempt();
     else if (view === 'settings') await renderSettings();
   } catch (e) {
     if (e.status === 401) return;
@@ -1210,6 +1398,78 @@ async function onClick(e) {
       return;
     }
     if (act === 'go') return go(el.dataset.view);
+    if (act === 'subj-system') { S.subj.system = el.value; S.subj.editing = null; S.subj.adding = false; return renderSubjects(); }
+    if (act === 'subj-grade') { S.subj.grade = el.value; S.subj.editing = null; S.subj.adding = false; return renderSubjects(); }
+    if (act === 'subj-section') { S.subj.section = el.value; S.subj.editing = null; S.subj.adding = false; return renderSubjects(); }
+    if (act === 'subj-edit') { S.subj.editing = Number(el.dataset.id); S.subj.adding = false; return renderSubjects(); }
+    if (act === 'subj-cancel') { S.subj.editing = null; S.subj.adding = false; return renderSubjects(); }
+    if (act === 'subj-add') { S.subj.adding = true; S.subj.editing = null; return renderSubjects(); }
+    if (act === 'subj-create') {
+      const name = document.getElementById('n-name').value.trim();
+      if (name.length < 2) return toast('اكتب اسم المادة');
+      await api('/api/admin/subjects', { body: {
+        name,
+        system: S.subj.system,
+        grade: S.subj.grade,
+        section: S.subj.section || null,
+        weekly_target_minutes: Number(document.getElementById('n-target').value) || 0,
+        counts_total: document.getElementById('n-total').value === '1',
+      } });
+      S.subj.adding = false;
+      toast('اتضافت ✓');
+      return renderSubjects();
+    }
+    if (act === 'subj-save') {
+      const id = Number(el.dataset.id);
+      const name = document.getElementById('e-name-' + id).value.trim();
+      if (name.length < 2) return toast('اكتب اسم المادة');
+      await api('/api/admin/subjects/' + id, { method: 'PATCH', body: {
+        name,
+        weekly_target_minutes: Number(document.getElementById('e-target-' + id).value) || 0,
+        counts_total: document.getElementById('e-total-' + id).value === '1',
+      } });
+      S.subj.editing = null;
+      toast('اتحفظت ✓');
+      return renderSubjects();
+    }
+    if (act === 'subj-hide') {
+      const id = Number(el.dataset.id);
+      const cur = (S.subj.data.subjects || []).find((x) => x.id === id);
+      await api('/api/admin/subjects/' + id, { method: 'PATCH', body: { active: !cur.active } });
+      S.subj.editing = null;
+      return renderSubjects();
+    }
+    if (act === 'week-system') { S.week.system = el.value; return renderReport(); }
+    if (act === 'stu-edit') { S.group.editing = Number(el.dataset.student); return renderGroup(); }
+    if (act === 'u-system') {
+      const grade = document.getElementById('u-stage').value;
+      const secs = (S.config.sectionsBySystemGrade || {})[el.value + '|' + grade] || [];
+      const sel = document.getElementById('u-section');
+      sel.innerHTML = '<option value="">زي المجموعة</option>' + secs.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
+      return;
+    }
+    if (act === 'u-stage') {
+      const system = document.getElementById('u-system').value;
+      const secs = (S.config.sectionsBySystemGrade || {})[system + '|' + el.value] || [];
+      const sel = document.getElementById('u-section');
+      sel.innerHTML = '<option value="">زي المجموعة</option>' + secs.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
+      return;
+    }
+    if (act === 'stu-cancel') { S.group.editing = null; return renderGroup(); }
+    if (act === 'stu-save') {
+      const id = Number(el.dataset.student);
+      const body = {
+        name: document.getElementById('u-name').value.trim(),
+        system: document.getElementById('u-system').value,
+        stage: document.getElementById('u-stage').value,
+        section: document.getElementById('u-section').value || null,
+      };
+      const r = await api('/api/users/' + id, { method: 'PATCH', body });
+      const ch = r.subjects_changed || {};
+      S.group.editing = null;
+      toast(`اتحفظ ✓ ${ch.added || 0} مادة جديدة، ${ch.removed || 0} مادة خرجت من قايمته`);
+      return renderGroup();
+    }
     if (act === 'save-sheet') return saveSheet(el);
     if (act === 'send-msg') return sendMessage(el);
     if (act === 'read-msg') {
@@ -1271,9 +1531,10 @@ async function onClick(e) {
       const role = document.getElementById('p-role').value;
       const group_id = Number(document.getElementById('p-group').value) || null;
       const stage = document.getElementById('p-stage').value.trim();
+      const system = (document.getElementById('p-system') || {}).value || '';
       if (name.length < 3) return toast('اكتب الاسم كامل.', true);
       el.disabled = true;
-      const r = await api('/api/people', { body: { name, role, group_id, stage } });
+      const r = await api('/api/people', { body: { name, role, group_id, stage, system } });
       S.codes.newCode = r.code ? { code: r.code, person: r.person.name, reusable: true } : null;
       toast(`اتضاف ${r.person.name} ✓`);
       return renderCodes();
@@ -1284,7 +1545,8 @@ async function onClick(e) {
       const stage = document.getElementById('s-stage').value.trim();
       if (name.length < 3) return toast('اكتب اسم الطالب كامل.', true);
       el.disabled = true;
-      const r = await api('/api/students', { body: { name, group_id, stage } });
+      const system = (document.getElementById('s-system') || {}).value || '';
+      const r = await api('/api/students', { body: { name, group_id, stage, system } });
       S.codes.newCode = { code: r.code, person: r.student.name, reusable: r.reusable };
       toast('اتضاف الطالب ✓');
       return renderCodes();
@@ -1449,7 +1711,7 @@ async function boot() {
     })();
     if (stored) document.documentElement.dataset.theme = stored;
     if (me.settings && me.settings.theme) document.documentElement.dataset.theme = me.settings.theme;
-    await go('home');
+    await go(bootView() || 'home');
   } catch (e) {
     renderLogin();
   }

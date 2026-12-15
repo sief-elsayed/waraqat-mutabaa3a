@@ -14,19 +14,19 @@ const SESSION_DAYS = 60;
 
 const stmt = {
   userByToken: db.prepare(`
-    SELECT u.*, g.name AS group_name
+    SELECT u.*, g.name AS group_name, g.grade AS group_grade, g.system AS group_system, g.section AS group_section
     FROM sessions s JOIN users u ON u.id = s.user_id
     LEFT JOIN groups g ON g.id = u.group_id
     WHERE s.token = ?`),
   userById: db.prepare(`
-    SELECT u.*, g.name AS group_name FROM users u
+    SELECT u.*, g.name AS group_name, g.grade AS group_grade, g.system AS group_system, g.section AS group_section FROM users u
     LEFT JOIN groups g ON g.id = u.group_id WHERE u.id = ?`),
   studentsOfGroup: db.prepare(`
-    SELECT u.*, g.name AS group_name FROM users u
+    SELECT u.*, g.name AS group_name, g.grade AS group_grade, g.system AS group_system, g.section AS group_section FROM users u
     LEFT JOIN groups g ON g.id = u.group_id
     WHERE u.role='student' AND u.active=1 AND u.group_id = ? ORDER BY u.name`),
   allStudents: db.prepare(`
-    SELECT u.*, g.name AS group_name FROM users u
+    SELECT u.*, g.name AS group_name, g.grade AS group_grade, g.system AS group_system, g.section AS group_section FROM users u
     LEFT JOIN groups g ON g.id = u.group_id
     WHERE u.role='student' AND u.active=1 ORDER BY g.name, u.name`),
   groups: db.prepare('SELECT * FROM groups ORDER BY id'),
@@ -59,7 +59,19 @@ function publicUser(u) {
     group_id: u.group_id,
     group_name: u.group_name || null,
     stage: u.stage || null,
+    system: ctxOf(u).system,
+    section: ctxOf(u).section,
+    section_own: u.section || null,
   };
+}
+
+/** سياق الطالب: نظام + صف + شعبة (الطالب بيرث من مجموعته لو مش محدد) */
+function ctxOf(u) {
+  return D.studentContext(u || {}, {
+    grade: (u && u.group_grade) || null,
+    system: (u && u.group_system) || null,
+    section: (u && u.group_section) || null,
+  });
 }
 
 function fail(res, code, message) {
@@ -96,6 +108,11 @@ async function visibleStudents(user, groupFilter, gradeFilter) {
     list = list.filter((s) => ids.has(s.group_id));
   }
   return list.slice().sort(byArabicName);
+}
+
+async function systemsList() {
+  return (await db.prepare('SELECT system, COUNT(*) AS n FROM groups WHERE system IS NOT NULL GROUP BY system ORDER BY MIN(id)').all())
+    .map((r) => ({ system: r.system, groups: r.n }));
 }
 
 async function gradesList() {
@@ -440,7 +457,7 @@ router.post('/sheet', requireAuth, async (req, res) => {
 
 /* ------------------------------------------------------------------- weekly */
 
-async function buildWeekly(user, weekOffset, groupFilter, gradeFilter) {
+async function buildWeekly(user, weekOffset, groupFilter, gradeFilter, systemFilter) {
   const today = D.todayStr();
   const baseStart = D.weekStartOf(today);
   const start = D.addDays(baseStart, weekOffset * 7);
@@ -452,7 +469,10 @@ async function buildWeekly(user, weekOffset, groupFilter, gradeFilter) {
   const elapsedDays = isCurrentWeek ? ((D.parseDay(today).getUTCDay() + 1) % 7) + 1 : 7;
   const partial = isCurrentWeek && elapsedDays < 7;
 
-  const students = await visibleStudents(user, groupFilter, gradeFilter);
+  let students = await visibleStudents(user, groupFilter, gradeFilter);
+  if (systemFilter && systemFilter !== 'all') {
+    students = students.filter((s) => ctxOf(s).system === systemFilter);
+  }
   const rows = await Promise.all(students.map(async (s) => {
     const cur = await weekTotals(s.id, start);
     const prev = await rangeTotals(s.id, prevStart, elapsedDays);
@@ -461,7 +481,9 @@ async function buildWeekly(user, weekOffset, groupFilter, gradeFilter) {
       name: s.name,
       group_id: s.group_id,
       group_name: s.group_name,
-      grade: ((await stmt.groupById.get(s.group_id)) || {}).grade || null,
+      grade: ctxOf(s).grade,
+      system: ctxOf(s).system,
+      section: ctxOf(s).section,
       hours: cur.hours,
       total_hours: cur.total_hours,
       avg_hours: cur.avg_hours,
@@ -493,7 +515,8 @@ async function buildWeekly(user, weekOffset, groupFilter, gradeFilter) {
     .filter((g) => user.role !== 'leader' || g.id === user.group_id)
     .filter((g) => !groupFilter || groupFilter === 'all' || Number(groupFilter) === g.id)
     .filter((g) => !gradeFilter || gradeFilter === 'all' || g.grade === gradeFilter)
-    .map((g) => ({ id: g.id, name: g.name, grade: g.grade }));
+    .filter((g) => !systemFilter || systemFilter === 'all' || g.system === systemFilter)
+    .map((g) => ({ id: g.id, name: g.name, grade: g.grade, system: g.system, section: g.section }));
 
   const days = D.weekDaysOf(start).map((d) => ({ day: d, label: D.weekdayOf(d), short: D.shortDate(d) }));
 
@@ -514,7 +537,9 @@ async function buildWeekly(user, weekOffset, groupFilter, gradeFilter) {
     },
     can_filter_group: user.role === 'supervisor' || user.role === 'admin',
     grade_filter: gradeFilter || 'all',
+    system_filter: systemFilter || 'all',
     grades: await gradesList(),
+    systems: await systemsList(),
     partial,
     elapsed_days: elapsedDays,
     compare_note: partial
@@ -527,18 +552,20 @@ router.get('/weekly', requireAuth, async (req, res) => {
   const offset = Math.max(-52, Math.min(2, Number(req.query.week_offset) || 0));
   const group = req.query.group || 'all';
   const grade = req.query.grade || 'all';
-  res.json(await buildWeekly(req.user, offset, group, grade));
+  const system = req.query.system || 'all';
+  res.json(await buildWeekly(req.user, offset, group, grade, system));
 });
 
 router.get('/weekly.csv', requireAuth, async (req, res) => {
   const offset = Math.max(-52, Math.min(2, Number(req.query.week_offset) || 0));
   const group = req.query.group || 'all';
   const grade = req.query.grade || 'all';
-  const data = await buildWeekly(req.user, offset, group, grade);
+  const system = req.query.system || 'all';
+  const data = await buildWeekly(req.user, offset, group, grade, system);
 
   const esc = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
   const cmpLabel = data.partial ? ` (نفس ${data.elapsed_days} أيام)` : ' (أسبوع كامل)';
-  const head = ['#', 'الطالب', 'المجموعة', 'الصف', ...data.days.map((d) => `${d.label} ${d.short}`), 'إجمالي الساعات', 'المتوسط اليومي', 'النقاط', 'الفرق في النقاط' + cmpLabel, 'الفرق في الساعات' + cmpLabel, 'ترتيب المجموعة'];
+  const head = ['#', 'الطالب', 'المجموعة', 'النظام', 'الصف', 'الشعبة', ...data.days.map((d) => `${d.label} ${d.short}`), 'إجمالي الساعات', 'المتوسط اليومي', 'النقاط', 'الفرق في النقاط' + cmpLabel, 'الفرق في الساعات' + cmpLabel, 'ترتيب المجموعة'];
   const lines = [head.map(esc).join(',')];
   data.rows.forEach((r, i) => {
     lines.push(
@@ -546,7 +573,9 @@ router.get('/weekly.csv', requireAuth, async (req, res) => {
         i + 1,
         r.name,
         r.group_name || '',
+        r.system || '',
         r.grade || '',
+        r.section || '',
         ...r.hours,
         r.total_hours,
         r.avg_hours,
@@ -829,8 +858,10 @@ router.post('/students', requireAuth, async (req, res) => {
   if (!groupId) return fail(res, 400, 'اختار المجموعة.');
   if (!await stmt.groupById.get(groupId)) return fail(res, 400, 'المجموعة مش موجودة.');
   const stage = String(body.stage || '').trim() || null;
-  const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, created_at) VALUES (?, 'student', ?, ?, datetime('now'))")
-    .run(name, groupId, stage);
+  const system = body.system ? String(body.system) : null;
+  const section = body.section ? String(body.section) : null;
+  const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, system, section, created_at) VALUES (?, 'student', ?, ?, ?, ?, datetime('now'))")
+    .run(name, groupId, stage, system, section);
   const studentId = info.lastInsertRowid;
   const reusable = body.reusable !== false;
   const code = await makeCode('STU');
@@ -855,7 +886,9 @@ router.post('/people', requireAuth, async (req, res) => {
   const groupId = body.group_id ? Number(body.group_id) : null;
   if (role === 'leader' && !groupId) return fail(res, 400, 'قائد المجموعة لازم يكون له مجموعة.');
   const stage = String(body.stage || '').trim() || null;
-  const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, created_at) VALUES (?,?,?,?,datetime('now'))").run(name, role, groupId, stage);
+  const system = body.system ? String(body.system) : null;
+  const section = body.section ? String(body.section) : null;
+  const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, system, section, created_at) VALUES (?,?,?,?,?,?,datetime('now'))").run(name, role, groupId, stage, system, section);
   const person = await stmt.userById.get(info.lastInsertRowid);
   let code = null;
   if (body.with_code !== false) {
@@ -871,8 +904,10 @@ router.post('/groups', requireAuth, async (req, res) => {
   const name = String(body.name || '').trim();
   if (name.length < 2) return fail(res, 400, 'اكتب اسم المجموعة.');
   const grade = String(body.grade || '').trim() || null;
-  const info = await db.prepare("INSERT INTO groups (name, grade, created_at) VALUES (?,?,datetime('now'))").run(name, grade);
-  res.json({ ok: true, group: { id: info.lastInsertRowid, name, grade } });
+  const system = body.system ? String(body.system) : null;
+  const section = body.section ? String(body.section) : null;
+  const info = await db.prepare("INSERT INTO groups (name, grade, system, section, created_at) VALUES (?,?,?,?,datetime('now'))").run(name, grade, system, section);
+  res.json({ ok: true, group: { id: info.lastInsertRowid, name, grade, system, section } });
 });
 
 router.patch('/users/:id', requireAuth, async (req, res) => {
@@ -880,27 +915,40 @@ router.patch('/users/:id', requireAuth, async (req, res) => {
   const target = await stmt.userById.get(Number(req.params.id));
   if (!target) return fail(res, 404, 'الشخص مش موجود.');
   const body = req.body || {};
-  const adminOnly = body.role !== undefined || body.group_id !== undefined || body.active !== undefined;
+  const adminOnly = body.role !== undefined || body.group_id !== undefined || body.active !== undefined || body.system !== undefined || body.section !== undefined;
   if (adminOnly && user.role !== 'admin') return fail(res, 403, 'الأدمن بس.');
   if (!adminOnly && !canCreateCodeFor(user, target)) return fail(res, 403, 'مالكش صلاحية.');
 
   const name = body.name !== undefined ? String(body.name).trim() : target.name;
   const stage = body.stage !== undefined ? String(body.stage).trim() || null : target.stage;
   const groupId = body.group_id !== undefined ? (body.group_id ? Number(body.group_id) : null) : target.group_id;
+  const system = body.system !== undefined ? (String(body.system).trim() || null) : (target.system || null);
+  const section = body.section !== undefined ? (String(body.section).trim() || null) : (target.section || null);
   const active = body.active !== undefined ? (body.active ? 1 : 0) : target.active;
   const role = body.role !== undefined ? String(body.role) : target.role;
   if (!['student', 'leader', 'supervisor', 'admin'].includes(role)) return fail(res, 400, 'الدور غير صحيح.');
 
-  await db.prepare('UPDATE users SET name = ?, stage = ?, group_id = ?, active = ?, role = ? WHERE id = ?').run(
+  const before = (await subjectsFor(ctxOf(target))).map((x) => x.id).sort();
+  await db.prepare('UPDATE users SET name = ?, stage = ?, group_id = ?, active = ?, role = ?, system = ?, section = ? WHERE id = ?').run(
     name,
     stage,
     groupId,
     active,
     role,
+    system,
+    section,
     target.id
   );
   if (!active) await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
-  res.json({ ok: true, person: publicUser(await stmt.userById.get(target.id)) });
+  const updated = await stmt.userById.get(target.id);
+  const after = (await subjectsFor(ctxOf(updated))).map((x) => x.id).sort();
+  const added = after.filter((id) => !before.includes(id)).length;
+  const removed = before.filter((id) => !after.includes(id)).length;
+  res.json({
+    ok: true,
+    person: publicUser(updated),
+    subjects_changed: { added, removed, total: after.length, kept_history: true },
+  });
 });
 
 
@@ -917,18 +965,40 @@ async function subjectsList() {
   return await db.prepare("SELECT * FROM subjects WHERE active = 1 ORDER BY CASE kind WHEN 'religious' THEN 0 ELSE 1 END, sort, id").all();
 }
 
-async function subjectProgress(studentId, weekStart) {
+// كتالوج الأدمن: كل المواد، حتى المخفية والمقفولة، لصف/شعبة معينة
+async function subjectCatalog({ system, grade, section, includeInactive = false } = {}) {
+  const rows = await db.prepare('SELECT * FROM subjects ORDER BY system, grade, section, sort, id').all();
+  return rows
+    .filter((s) => includeInactive || s.active)
+    .filter((s) => !system || s.system === system || s.system === 'all')
+    .filter((s) => !grade || !s.grade || s.grade === grade)
+    .filter((s) => section === undefined || !s.section || s.section === section)
+    .sort(D.subjectOrder);
+}
+
+/** المواد اللي بتظهر لطالب معيّن حسب نظامه وصفه وشعبته */
+async function subjectsFor(ctx) {
+  const rows = await db.prepare("SELECT * FROM subjects WHERE active = 1 AND hidden = 0 ORDER BY sort, id").all();
+  return rows.filter((s) => D.subjectApplies(ctx, s)).sort(D.subjectOrder);
+}
+
+async function subjectProgress(student, weekStart) {
+  const studentId = typeof student === 'object' ? student.id : student;
+  const ctx = typeof student === 'object' ? ctxOf(student) : null;
   const days = D.weekDaysOf(weekStart);
   const rows = await db.prepare('SELECT subject_id, SUM(minutes) AS m FROM subject_logs WHERE student_id = ? AND day BETWEEN ? AND ? GROUP BY subject_id')
     .all(studentId, days[0], days[6]);
   const map = new Map(rows.map((r) => [r.subject_id, r.m]));
-  return (await subjectsList()).map((s) => {
+  const list = ctx ? await subjectsFor(ctx) : await subjectsList();
+  return list.map((s) => {
     const minutes = map.get(s.id) || 0;
     const target = s.weekly_target_minutes || 0;
     return {
       id: s.id,
       name: s.name,
       kind: s.kind,
+      system: s.system,
+      counts_total: s.counts_total ? 1 : 0,
       minutes,
       target,
       pct: target ? Math.min(100, Math.round((minutes / target) * 100)) : 0,
@@ -1016,7 +1086,7 @@ async function buildDay(student, date, now = new Date()) {
     prayer,
     timer: { ...timer, total_study_hours: totalStudy },
     adhkar,
-    subjects: await subjectProgress(student.id, D.weekStartOf(date)),
+    subjects: await subjectProgress(student, D.weekStartOf(date)),
     review,
     sheet: sheet ? { ...sheet, manual_hours: sheet.manual_hours, timer_minutes: sheet.timer_minutes, study_hours: totalStudy } : null,
     theme: settings.theme || 'light',
@@ -1183,6 +1253,94 @@ router.delete('/review/:id', requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+/* ------------------------------------------------- إدارة المواد (الكتالوج) */
+
+function canEditSubjects(u) {
+  return u.role === 'admin' || u.role === 'supervisor';
+}
+
+function validSystem(v) {
+  return v === 'all' || D.SYSTEMS.includes(v);
+}
+
+router.get('/admin/subjects', requireAuth, async (req, res) => {
+  if (!canEditSubjects(req.user)) return fail(res, 403, 'إدارة المواد للأدمن والمشرف العام.');
+  const system = req.query.system || null;
+  const grade = req.query.grade || null;
+  const section = req.query.section !== undefined ? (req.query.section || null) : undefined;
+  const all = await subjectCatalog({ system, grade, section, includeInactive: true });
+  res.json({
+    systems: D.SYSTEMS,
+    grades: D.GRADES,
+    sectionsBySystemGrade: D.SECTIONS_BY_SYSTEM_GRADE,
+    defaultSection: D.DEFAULT_SECTION,
+    filter: { system, grade, section: section === undefined ? null : section },
+    subjects: all.map((s) => ({
+      id: s.id,
+      name: s.name,
+      kind: s.kind,
+      system: s.system,
+      grade: s.grade,
+      section: s.section,
+      weekly_target_minutes: s.weekly_target_minutes,
+      counts_total: s.counts_total ? 1 : 0,
+      hidden: s.hidden ? 1 : 0,
+      active: s.active ? 1 : 0,
+    })),
+  });
+});
+
+router.post('/admin/subjects', requireAuth, async (req, res) => {
+  if (!canEditSubjects(req.user)) return fail(res, 403, 'إدارة المواد للأدمن والمشرف العام.');
+  const b = req.body || {};
+  const name = String(b.name || '').trim();
+  if (name.length < 2) return fail(res, 400, 'اكتب اسم المادة.');
+  const system = String(b.system || 'all');
+  if (!validSystem(system)) return fail(res, 400, 'النظام غير صحيح.');
+  const grade = b.grade ? String(b.grade) : null;
+  const section = b.section ? String(b.section) : null;
+  const kind = b.kind === 'religious' ? 'religious' : 'worldly';
+  const target = Math.max(0, Math.min(3000, Number(b.weekly_target_minutes) || 0));
+  const countsTotal = b.counts_total === false || b.counts_total === 0 ? 0 : 1;
+  const hidden = b.hidden ? 1 : 0;
+  const maxSort = (await db.prepare('SELECT COALESCE(MAX(sort),0) AS m FROM subjects').get()).m || 0;
+  const info = await db.prepare(
+    'INSERT INTO subjects (name, kind, weekly_target_minutes, sort, active, system, grade, section, counts_total, hidden) VALUES (?,?,?,?,1,?,?,?,?,?)'
+  ).run(name, kind, target, Number(maxSort) + 1, system, grade, section, countsTotal, hidden);
+  res.json({ ok: true, id: info.lastInsertRowid });
+});
+
+router.patch('/admin/subjects/:id', requireAuth, async (req, res) => {
+  if (!canEditSubjects(req.user)) return fail(res, 403, 'إدارة المواد للأدمن والمشرف العام.');
+  const cur = await db.prepare('SELECT * FROM subjects WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return fail(res, 404, 'المادة مش موجودة.');
+  const b = req.body || {};
+  const name = b.name !== undefined ? String(b.name).trim() : cur.name;
+  if (name.length < 2) return fail(res, 400, 'اكتب اسم المادة.');
+  const system = b.system !== undefined ? String(b.system) : cur.system;
+  if (!validSystem(system)) return fail(res, 400, 'النظام غير صحيح.');
+  const grade = b.grade !== undefined ? (b.grade ? String(b.grade) : null) : cur.grade;
+  const section = b.section !== undefined ? (b.section ? String(b.section) : null) : cur.section;
+  const kind = b.kind !== undefined ? (b.kind === 'religious' ? 'religious' : 'worldly') : cur.kind;
+  const target = b.weekly_target_minutes !== undefined ? Math.max(0, Math.min(3000, Number(b.weekly_target_minutes) || 0)) : cur.weekly_target_minutes;
+  const countsTotal = b.counts_total !== undefined ? (b.counts_total ? 1 : 0) : cur.counts_total;
+  const hidden = b.hidden !== undefined ? (b.hidden ? 1 : 0) : cur.hidden;
+  const active = b.active !== undefined ? (b.active ? 1 : 0) : cur.active;
+  await db.prepare(
+    'UPDATE subjects SET name = ?, kind = ?, weekly_target_minutes = ?, system = ?, grade = ?, section = ?, counts_total = ?, hidden = ?, active = ? WHERE id = ?'
+  ).run(name, kind, target, system, grade, section, countsTotal, hidden, active, cur.id);
+  res.json({ ok: true, id: cur.id });
+});
+
+router.delete('/admin/subjects/:id', requireAuth, async (req, res) => {
+  if (!canEditSubjects(req.user)) return fail(res, 403, 'إدارة المواد للأدمن والمشرف العام.');
+  const cur = await db.prepare('SELECT * FROM subjects WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return fail(res, 404, 'المادة مش موجودة.');
+  // بنقفلها مش بنمسحها: سجلات الطلاب القديمة بتفضل في مكانها
+  await db.prepare('UPDATE subjects SET active = 0 WHERE id = ?').run(cur.id);
+  res.json({ ok: true, id: cur.id, deactivated: true });
+});
+
 /* ---------------------------------------------------------------- إعدادات */
 
 router.get('/settings', requireAuth, async (req, res) => {
@@ -1193,7 +1351,7 @@ router.get('/settings', requireAuth, async (req, res) => {
     city: s.city,
     theme: s.theme || 'light',
     default_location: DEFAULT_LOCATION,
-    subjects: await subjectsList(),
+    subjects: await subjectsFor(ctxOf(req.user)),
   });
 });
 
@@ -1211,6 +1369,454 @@ router.post('/settings', requireAuth, async (req, res) => {
      ON CONFLICT (user_id) DO UPDATE SET lat = excluded.lat, lng = excluded.lng, city = excluded.city, theme = excluded.theme`
   ).run(req.user.id, lat, lng, city, theme);
   res.json({ ok: true, lat, lng, city, theme });
+});
+
+
+/* ------------------------------------------------- المنهج: وحدات ودروس */
+
+function canManageCurriculum(u) {
+  return u.role === 'admin' || u.role === 'supervisor';
+}
+
+async function subjectById(id) {
+  return await db.prepare('SELECT * FROM subjects WHERE id = ?').get(Number(id));
+}
+
+// المنهج (وحدات → دروس) لمادة معينة
+async function outlineOf(subjectId) {
+  const units = await db.prepare('SELECT * FROM units WHERE subject_id = ? AND active = 1 ORDER BY sort, id').all(Number(subjectId));
+  const lessons = await db.prepare(
+    `SELECT l.* FROM lessons l JOIN units u ON u.id = l.unit_id
+     WHERE u.subject_id = ? AND l.active = 1 ORDER BY l.sort, l.id`
+  ).all(Number(subjectId));
+  const byUnit = new Map();
+  for (const l of lessons) {
+    if (!byUnit.has(l.unit_id)) byUnit.set(l.unit_id, []);
+    byUnit.get(l.unit_id).push({ id: l.id, title: l.title, note: l.note, sort: l.sort });
+  }
+  return units.map((u) => ({
+    id: u.id,
+    title: u.title,
+    sort: u.sort,
+    lessons: byUnit.get(u.id) || [],
+  }));
+}
+
+router.get('/subjects/:id/outline', requireAuth, async (req, res) => {
+  const subject = await subjectById(req.params.id);
+  if (!subject) return fail(res, 404, 'المادة مش موجودة.');
+  res.json({
+    subject: { id: subject.id, name: subject.name, system: subject.system, grade: subject.grade, section: subject.section },
+    units: await outlineOf(subject.id),
+    can_manage: canManageCurriculum(req.user),
+  });
+});
+
+router.post('/admin/units', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'المنهج للأدمن والمشرف العام.');
+  const b = req.body || {};
+  const subject = await subjectById(b.subject_id);
+  if (!subject) return fail(res, 400, 'اختار المادة.');
+  const title = String(b.title || '').trim();
+  if (title.length < 2) return fail(res, 400, 'اكتب اسم الوحدة.');
+  const max = (await db.prepare('SELECT COALESCE(MAX(sort),0) AS m FROM units WHERE subject_id = ?').get(subject.id)).m || 0;
+  const info = await db.prepare('INSERT INTO units (subject_id, title, sort, active) VALUES (?,?,?,1)').run(subject.id, title, Number(max) + 1);
+  res.json({ ok: true, id: info.lastInsertRowid });
+});
+
+router.patch('/admin/units/:id', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'المنهج للأدمن والمشرف العام.');
+  const cur = await db.prepare('SELECT * FROM units WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return fail(res, 404, 'الوحدة مش موجودة.');
+  const b = req.body || {};
+  const title = b.title !== undefined ? String(b.title).trim() : cur.title;
+  if (title.length < 2) return fail(res, 400, 'اكتب اسم الوحدة.');
+  const sort = b.sort !== undefined ? Number(b.sort) || 0 : cur.sort;
+  await db.prepare('UPDATE units SET title = ?, sort = ? WHERE id = ?').run(title, sort, cur.id);
+  res.json({ ok: true, id: cur.id });
+});
+
+router.delete('/admin/units/:id', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'المنهج للأدمن والمشرف العام.');
+  await db.prepare('UPDATE units SET active = 0 WHERE id = ?').run(Number(req.params.id));
+  await db.prepare('UPDATE lessons SET active = 0 WHERE unit_id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+router.post('/admin/lessons', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'المنهج للأدمن والمشرف العام.');
+  const b = req.body || {};
+  const unit = await db.prepare('SELECT * FROM units WHERE id = ?').get(Number(b.unit_id));
+  if (!unit) return fail(res, 400, 'اختار الوحدة.');
+  const title = String(b.title || '').trim();
+  if (title.length < 2) return fail(res, 400, 'اكتب اسم الدرس.');
+  const max = (await db.prepare('SELECT COALESCE(MAX(sort),0) AS m FROM lessons WHERE unit_id = ?').get(unit.id)).m || 0;
+  const info = await db.prepare('INSERT INTO lessons (unit_id, title, note, sort, active) VALUES (?,?,?,?,1)')
+    .run(unit.id, title, b.note ? String(b.note).slice(0, 300) : null, Number(max) + 1);
+  res.json({ ok: true, id: info.lastInsertRowid });
+});
+
+router.patch('/admin/lessons/:id', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'المنهج للأدمن والمشرف العام.');
+  const cur = await db.prepare('SELECT * FROM lessons WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return fail(res, 404, 'الدرس مش موجود.');
+  const b = req.body || {};
+  const title = b.title !== undefined ? String(b.title).trim() : cur.title;
+  if (title.length < 2) return fail(res, 400, 'اكتب اسم الدرس.');
+  const sort = b.sort !== undefined ? Number(b.sort) || 0 : cur.sort;
+  const note = b.note !== undefined ? (b.note ? String(b.note).slice(0, 300) : null) : cur.note;
+  await db.prepare('UPDATE lessons SET title = ?, sort = ?, note = ? WHERE id = ?').run(title, sort, note, cur.id);
+  res.json({ ok: true, id: cur.id });
+});
+
+router.delete('/admin/lessons/:id', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'المنهج للأدمن والمشرف العام.');
+  await db.prepare('UPDATE lessons SET active = 0 WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+/* --------------------------------------------------------- بنك الأسئلة */
+
+const Q_TYPES = { mcq: 'اختيار من متعدد', tf: 'صح / غلط', short: 'إجابة قصيرة' };
+
+function parseOptions(raw) {
+  if (!raw) return [];
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+router.get('/admin/questions', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'بنك الأسئلة للأدمن والمشرف العام.');
+  const subjectId = Number(req.query.subject_id) || null;
+  if (!subjectId) return fail(res, 400, 'اختار المادة.');
+  const rows = await db.prepare('SELECT * FROM questions WHERE subject_id = ? AND active = 1 ORDER BY id DESC').all(subjectId);
+  res.json({
+    types: Q_TYPES,
+    questions: rows.map((q) => ({
+      id: q.id,
+      type: q.type,
+      type_label: Q_TYPES[q.type] || q.type,
+      text: q.text,
+      options: parseOptions(q.options),
+      answer: q.answer,
+      mark: q.mark,
+      lesson_id: q.lesson_id,
+    })),
+  });
+});
+
+router.post('/admin/questions', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'بنك الأسئلة للأدمن والمشرف العام.');
+  const b = req.body || {};
+  const subject = await subjectById(b.subject_id);
+  if (!subject) return fail(res, 400, 'اختار المادة.');
+  const type = ['mcq', 'tf', 'short'].includes(b.type) ? b.type : 'mcq';
+  const text = String(b.text || '').trim();
+  if (text.length < 3) return fail(res, 400, 'اكتب نص السؤال.');
+  let options = null;
+  let answer = null;
+  if (type === 'mcq') {
+    const opts = Array.isArray(b.options) ? b.options.map((x) => String(x).trim()).filter(Boolean) : [];
+    if (opts.length < 2) return fail(res, 400, 'الاختيار من متعدد لازم اختيارين على الأقل.');
+    options = JSON.stringify(opts.slice(0, 6));
+    const idx = Number(b.answer);
+    if (Number.isNaN(idx) || idx < 0 || idx >= opts.length) return fail(res, 400, 'اختار الإجابة الصحيحة.');
+    answer = String(idx);
+  } else if (type === 'tf') {
+    answer = b.answer === true || b.answer === 'true' ? 'true' : 'false';
+  } else {
+    answer = b.answer ? String(b.answer).slice(0, 400) : null;
+  }
+  const mark = Math.max(1, Math.min(20, Number(b.mark) || 1));
+  const lessonId = b.lesson_id ? Number(b.lesson_id) : null;
+  const info = await db.prepare(
+    'INSERT INTO questions (subject_id, lesson_id, type, text, options, answer, mark, active, created_at) VALUES (?,?,?,?,?,?,?,1,datetime(\'now\'))'
+  ).run(subject.id, lessonId, type, text, options, answer, mark);
+  res.json({ ok: true, id: info.lastInsertRowid });
+});
+
+router.patch('/admin/questions/:id', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'بنك الأسئلة للأدمن والمشرف العام.');
+  const cur = await db.prepare('SELECT * FROM questions WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return fail(res, 404, 'السؤال مش موجود.');
+  const b = req.body || {};
+  const text = b.text !== undefined ? String(b.text).trim() : cur.text;
+  if (text.length < 3) return fail(res, 400, 'اكتب نص السؤال.');
+  const mark = b.mark !== undefined ? Math.max(1, Math.min(20, Number(b.mark) || 1)) : cur.mark;
+  await db.prepare('UPDATE questions SET text = ?, mark = ? WHERE id = ?').run(text, mark, cur.id);
+  res.json({ ok: true, id: cur.id });
+});
+
+router.delete('/admin/questions/:id', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'بنك الأسئلة للأدمن والمشرف العام.');
+  await db.prepare('UPDATE questions SET active = 0 WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+/* ------------------------------------------------------------- الامتحانات */
+
+async function examRows(ids) {
+  const out = [];
+  for (const id of ids) {
+    const e = await db.prepare('SELECT * FROM exams WHERE id = ?').get(id);
+    if (!e) continue;
+    const qs = await db.prepare(
+      `SELECT q.* FROM exam_questions eq JOIN questions q ON q.id = eq.question_id
+       WHERE eq.exam_id = ? AND q.active = 1 ORDER BY eq.sort, eq.id`
+    ).all(e.id);
+    out.push({
+      id: e.id,
+      title: e.title,
+      subject_id: e.subject_id,
+      time_limit_minutes: e.time_limit_minutes,
+      active: e.active,
+      total_mark: qs.reduce((a, q) => a + q.mark, 0),
+      questions_count: qs.length,
+    });
+  }
+  return out;
+}
+
+router.get('/admin/exams', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'الامتحانات للأدمن والمشرف العام.');
+  const subjectId = Number(req.query.subject_id) || null;
+  if (!subjectId) return fail(res, 400, 'اختار المادة.');
+  const rows = await db.prepare('SELECT id FROM exams WHERE subject_id = ? AND active = 1 ORDER BY id DESC').all(subjectId);
+  res.json({ exams: await examRows(rows.map((r) => r.id)) });
+});
+
+router.post('/admin/exams', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'الامتحانات للأدمن والمشرف العام.');
+  const b = req.body || {};
+  const subject = await subjectById(b.subject_id);
+  if (!subject) return fail(res, 400, 'اختار المادة.');
+  const title = String(b.title || '').trim();
+  if (title.length < 2) return fail(res, 400, 'اكتب اسم الامتحان.');
+  const limit = Math.max(1, Math.min(180, Number(b.time_limit_minutes) || 20));
+  const ids = Array.isArray(b.question_ids) ? b.question_ids.map(Number).filter(Boolean) : [];
+  if (!ids.length) return fail(res, 400, 'اختار سؤال واحد على الأقل.');
+  const info = await db.prepare(
+    'INSERT INTO exams (subject_id, title, time_limit_minutes, active, created_by, created_at) VALUES (?,?,?,1,?,datetime(\'now\'))'
+  ).run(subject.id, title, limit, req.user.id);
+  const examId = info.lastInsertRowid;
+  let i = 0;
+  for (const qid of ids) {
+    const q = await db.prepare('SELECT * FROM questions WHERE id = ? AND subject_id = ? AND active = 1').get(qid, subject.id);
+    if (!q) continue;
+    await db.prepare('INSERT INTO exam_questions (exam_id, question_id, sort) VALUES (?,?,?)').run(examId, qid, i++);
+  }
+  res.json({ ok: true, id: examId, questions: i });
+});
+
+router.delete('/admin/exams/:id', requireAuth, async (req, res) => {
+  if (!canManageCurriculum(req.user)) return fail(res, 403, 'الامتحانات للأدمن والمشرف العام.');
+  await db.prepare('UPDATE exams SET active = 0 WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// الامتحانات المتاحة للطالب (مواد نظامه/صفه/شعبته) + نتيجته
+router.get('/exams', requireAuth, async (req, res) => {
+  const ctx = ctxOf(req.user);
+  const mine = await subjectsFor(ctx);
+  const byId = new Map(mine.map((s) => [s.id, s]));
+  const out = [];
+  for (const s of mine) {
+    const rows = await db.prepare('SELECT id FROM exams WHERE subject_id = ? AND active = 1 ORDER BY id DESC').all(s.id);
+    for (const e of await examRows(rows.map((r) => r.id))) {
+      const att = await db.prepare('SELECT * FROM attempts WHERE exam_id = ? AND student_id = ? ORDER BY id DESC LIMIT 1').get(e.id, req.user.id);
+      out.push({
+        ...e,
+        subject_name: byId.get(s.id) ? byId.get(s.id).name : '',
+        attempt: att
+          ? { id: att.id, status: att.status, score: att.score, submitted_at: isoUtc(att.submitted_at), manual_pending: att.manual_pending }
+          : null,
+      });
+    }
+  }
+  res.json({ exams: out });
+});
+
+router.post('/exams/:id/start', requireAuth, async (req, res) => {
+  if (req.user.role !== 'student') return fail(res, 403, 'الامتحانات للطلاب.');
+  const exam = await db.prepare('SELECT * FROM exams WHERE id = ? AND active = 1').get(Number(req.params.id));
+  if (!exam) return fail(res, 404, 'الامتحان مش موجود.');
+  const subject = await subjectById(exam.subject_id);
+  const ctx = ctxOf(req.user);
+  if (!subject || !D.subjectApplies(ctx, subject)) return fail(res, 403, 'الامتحان ده مش من موادك.');
+  const open = await db.prepare("SELECT * FROM attempts WHERE exam_id = ? AND student_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1").get(exam.id, req.user.id);
+  if (open) return res.json({ ok: true, attempt_id: open.id, resumed: true });
+  const done = await db.prepare("SELECT * FROM attempts WHERE exam_id = ? AND student_id = ? AND status != 'open' ORDER BY id DESC LIMIT 1").get(exam.id, req.user.id);
+  if (done) return fail(res, 400, 'عملت الامتحان ده خلاص.');
+  const info = await db.prepare("INSERT INTO attempts (exam_id, student_id, started_at, answers, status) VALUES (?,?,datetime('now'),'[]','open')").run(exam.id, req.user.id);
+  res.json({ ok: true, attempt_id: info.lastInsertRowid });
+});
+
+async function attemptPayload(attempt, { reveal = false } = {}) {
+  const exam = await db.prepare('SELECT * FROM exams WHERE id = ?').get(attempt.exam_id);
+  const subject = await subjectById(exam.subject_id);
+  const qs = await db.prepare(
+    `SELECT q.* FROM exam_questions eq JOIN questions q ON q.id = eq.question_id
+     WHERE eq.exam_id = ? ORDER BY eq.sort, eq.id`
+  ).all(exam.id);
+  let answers = [];
+  try {
+    answers = JSON.parse(attempt.answers || '[]');
+  } catch (_) {}
+  const ansMap = new Map(answers.map((a) => [Number(a.qid), a]));
+  const startedMs = Date.parse(String(attempt.started_at).replace(' ', 'T') + 'Z');
+  const endsMs = startedMs + exam.time_limit_minutes * 60000;
+  return {
+    attempt_id: attempt.id,
+    exam_id: exam.id,
+    title: exam.title,
+    subject_name: subject ? subject.name : '',
+    time_limit_minutes: exam.time_limit_minutes,
+    ends_at: new Date(endsMs).toISOString(),
+    seconds_left: Math.max(0, Math.round((endsMs - Date.now()) / 1000)),
+    status: attempt.status,
+    score: attempt.score,
+    total_mark: qs.reduce((a, q) => a + q.mark, 0),
+    manual_pending: attempt.manual_pending,
+    questions: qs.map((q, i) => {
+      const a = ansMap.get(q.id) || {};
+      const base = {
+        id: q.id,
+        n: i + 1,
+        type: q.type,
+        type_label: Q_TYPES[q.type] || q.type,
+        text: q.text,
+        mark: q.mark,
+        options: parseOptions(q.options),
+        answer: a.value != null ? String(a.value) : null,
+      };
+      if (reveal) {
+        base.correct = q.answer;
+        base.mark_got = a.final_mark != null ? a.final_mark : null;
+        base.needs_manual = q.type === 'short' && a.final_mark == null;
+      }
+      return base;
+    }),
+  };
+}
+
+router.get('/attempts/:id', requireAuth, async (req, res) => {
+  const att = await db.prepare('SELECT * FROM attempts WHERE id = ?').get(Number(req.params.id));
+  if (!att) return fail(res, 404, 'المحاولة مش موجودة.');
+  if (att.student_id !== req.user.id && !isStaff(req.user)) return fail(res, 403, 'مش محاولتك.');
+  const reveal = att.status !== 'open';
+  res.json(await attemptPayload(att, { reveal }));
+});
+
+router.post('/attempts/:id/submit', requireAuth, async (req, res) => {
+  const att = await db.prepare('SELECT * FROM attempts WHERE id = ?').get(Number(req.params.id));
+  if (!att) return fail(res, 404, 'المحاولة مش موجودة.');
+  if (att.student_id !== req.user.id) return fail(res, 403, 'مش محاولتك.');
+  if (att.status !== 'open') return fail(res, 400, 'اتسلّم خلاص.');
+  const b = req.body || {};
+  const incoming = Array.isArray(b.answers) ? b.answers : [];
+  const exam = await db.prepare('SELECT * FROM exams WHERE id = ?').get(att.exam_id);
+  const qs = await db.prepare(
+    `SELECT q.* FROM exam_questions eq JOIN questions q ON q.id = eq.question_id WHERE eq.exam_id = ? ORDER BY eq.sort`
+  ).all(exam.id);
+  const inMap = new Map(incoming.map((a) => [Number(a.qid), a.value]));
+  const answers = [];
+  let auto = 0;
+  let pending = 0;
+  for (const q of qs) {
+    const raw = inMap.has(q.id) ? inMap.get(q.id) : null;
+    const value = raw == null ? null : String(raw).slice(0, 600);
+    let finalMark = null;
+    if (q.type === 'mcq' || q.type === 'tf') {
+      finalMark = value != null && String(value) === String(q.answer) ? q.mark : 0;
+      auto += finalMark;
+    } else if (value && String(value).trim()) {
+      pending += 1;
+    }
+    answers.push({ qid: q.id, value, final_mark: finalMark, mark: q.mark });
+  }
+  const score = Math.round(auto * 10) / 10;
+  await db.prepare(
+    "UPDATE attempts SET answers = ?, submitted_at = datetime('now'), score = ?, auto_score = ?, manual_pending = ?, status = 'submitted' WHERE id = ?"
+  ).run(JSON.stringify(answers), score, score, pending, att.id);
+  const fresh = await db.prepare('SELECT * FROM attempts WHERE id = ?').get(att.id);
+  res.json({ ok: true, result: await attemptPayload(fresh, { reveal: true }) });
+});
+
+// تصحيح الإجابات القصيرة (أدمن/مشرف/قائد المجموعة)
+router.patch('/attempts/:id/grade', requireAuth, async (req, res) => {
+  const att = await db.prepare('SELECT * FROM attempts WHERE id = ?').get(Number(req.params.id));
+  if (!att) return fail(res, 404, 'المحاولة مش موجودة.');
+  const student = await stmt.userById.get(att.student_id);
+  if (!canSeeStudent(req.user, student)) return fail(res, 403, 'مالكش صلاحية.');
+  if (att.status === 'open') return fail(res, 400, 'الطالب لسه بيمتحن.');
+  const marks = (req.body || {}).marks || {};
+  let answers = [];
+  try {
+    answers = JSON.parse(att.answers || '[]');
+  } catch (_) {}
+  const qs = await db.prepare(
+    `SELECT q.* FROM exam_questions eq JOIN questions q ON q.id = eq.question_id WHERE eq.exam_id = ?`
+  ).all(att.exam_id);
+  const qMap = new Map(qs.map((q) => [q.id, q]));
+  let total = 0;
+  let pending = 0;
+  for (const a of answers) {
+    const q = qMap.get(Number(a.qid));
+    if (!q) continue;
+    if (q.type === 'short') {
+      if (marks[a.qid] !== undefined) {
+        const m = Math.max(0, Math.min(q.mark, Number(marks[a.qid]) || 0));
+        a.final_mark = m;
+      }
+      if (a.final_mark == null) pending += 1;
+    }
+    total += Number(a.final_mark) || 0;
+  }
+  const score = Math.round(total * 10) / 10;
+  await db.prepare("UPDATE attempts SET answers = ?, score = ?, manual_pending = ?, status = ? WHERE id = ?")
+    .run(JSON.stringify(answers), score, pending, pending ? 'submitted' : 'graded', att.id);
+  res.json({ ok: true, score, manual_pending: pending });
+});
+
+// نتائج الامتحان لقائد المجموعة والمشرف العام (بمتوسط الفصل)
+router.get('/exams/:id/results', requireAuth, async (req, res) => {
+  if (!isStaff(req.user)) return fail(res, 403, 'النتايج للقادة والمشرفين.');
+  const exam = await db.prepare('SELECT * FROM exams WHERE id = ?').get(Number(req.params.id));
+  if (!exam) return fail(res, 404, 'الامتحان مش موجود.');
+  const subject = await subjectById(exam.subject_id);
+  const rows = await db.prepare("SELECT * FROM attempts WHERE exam_id = ? AND status != 'open' ORDER BY score DESC, id").all(exam.id);
+  const totalMark = (await db.prepare(
+    `SELECT COALESCE(SUM(q.mark),0) AS m FROM exam_questions eq JOIN questions q ON q.id = eq.question_id WHERE eq.exam_id = ?`
+  ).get(exam.id)).m;
+  const out = [];
+  for (const r of rows) {
+    const st = await stmt.userById.get(r.student_id);
+    if (!canSeeStudent(req.user, st)) continue;
+    out.push({
+      attempt_id: r.id,
+      student_id: r.student_id,
+      name: st ? st.name : '',
+      group_name: st ? st.group_name : null,
+      score: r.score,
+      total_mark: totalMark,
+      pct: totalMark ? Math.round((r.score / totalMark) * 100) : 0,
+      manual_pending: r.manual_pending,
+      status: r.status,
+      submitted_at: isoUtc(r.submitted_at),
+    });
+  }
+  const avg = out.length ? Math.round((out.reduce((a, r) => a + r.score, 0) / out.length) * 10) / 10 : 0;
+  res.json({
+    exam: { id: exam.id, title: exam.title, subject_name: subject ? subject.name : '', total_mark: totalMark, time_limit_minutes: exam.time_limit_minutes },
+    rows: out,
+    average: avg,
+    count: out.length,
+    class_average_pct: totalMark && out.length ? Math.round((avg / totalMark) * 100) : 0,
+  });
 });
 
 module.exports = { router, sessionUser, COOKIE };
