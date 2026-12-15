@@ -162,55 +162,20 @@ const ADHKAR = [
 
 const PRAYER_PLACES = { mosque: 'في المسجد', home: 'في البيت' };
 
-// الأنظمة والصفوف والشعب والمواد — كلها في src/subject-catalog.js
-const CAT = require('./subject-catalog');
-const SYSTEMS = CAT.SYSTEMS;
-const GRADES = CAT.GRADES;
-const SECTIONS_BY_SYSTEM_GRADE = CAT.SECTIONS_BY_SYSTEM_GRADE;
-const DEFAULT_SECTION = CAT.DEFAULT_SECTION;
-const sectionsFor = CAT.sectionsFor;
-/**
- * سياق الطالب: النظام + الصف + الشعبة.
- * الطالب ممكن يحددهم بنفسه، ولو مش محددين بيرثهم من المجموعة، ولو الاتنين فاضيين → عام.
- */
-function studentContext(user, group) {
-  const system = (user && user.system) || (group && group.system) || 'عام';
-  const grade = (user && (user.stage || user.grade)) || (group && group.grade) || null;
-  const section = (user && user.section) || (group && group.section) || null;
-  return { system, grade, section };
-}
-
-/**
- * هل المادة دي بتنطبق على السياق ده؟
- * 'all' في النظام / null في الصف والشعبة = مشتركة.
- */
-function subjectApplies(ctx, s) {
-  if (!s || !s.active) return false;
-  if (s.hidden) return false;
-  const sys = s.system || 'all';
-  if (sys !== 'all' && sys !== ctx.system) return false;
-  if (s.grade && s.grade !== ctx.grade) return false;
-  if (s.section && s.section !== ctx.section) return false;
-  return true;
-}
-
-function subjectOrder(a, b) {
-  const ka = a.kind === 'religious' ? 0 : 1;
-  const kb = b.kind === 'religious' ? 0 : 1;
-  if (ka !== kb) return ka - kb;
-  return (a.sort - b.sort) || (a.id - b.id);
-}
-
-// توافق للخلف: شعب الصف في نظام عام
-const TRACKS_BY_GRADE = {
-  'أولى ثانوي': [],
-  'ثانية ثانوي': sectionsFor('عام', 'ثانية ثانوي'),
-  'ثالثة ثانوي': sectionsFor('عام', 'ثالثة ثانوي'),
-};
-const SUBJECT_DEFAULTS = CAT.SUBJECT_DEFAULTS;
-
-// توافق للخلف
-const DEFAULT_SUBJECTS = SUBJECT_DEFAULTS;
+// مواد المذاكرة الافتراضية (بتتحط في الداتابيز أول تشغيل، وبتتعدل من صفحة الإعدادات)
+const DEFAULT_SUBJECTS = [
+  { name: 'قرآن', kind: 'religious', weekly_target_minutes: 420 },
+  { name: 'تفسير', kind: 'religious', weekly_target_minutes: 300 },
+  { name: 'فقه', kind: 'religious', weekly_target_minutes: 300 },
+  { name: 'حديث', kind: 'religious', weekly_target_minutes: 240 },
+  { name: 'سيرة', kind: 'religious', weekly_target_minutes: 240 },
+  { name: 'توحيد', kind: 'religious', weekly_target_minutes: 240 },
+  { name: 'رياضيات', kind: 'worldly', weekly_target_minutes: 360 },
+  { name: 'علوم', kind: 'worldly', weekly_target_minutes: 300 },
+  { name: 'لغة عربية', kind: 'worldly', weekly_target_minutes: 300 },
+  { name: 'إنجليزي', kind: 'worldly', weekly_target_minutes: 300 },
+  { name: 'دراسات', kind: 'worldly', weekly_target_minutes: 240 },
+];
 
 const ROLE_LABELS = {
   student: 'طالب',
@@ -222,11 +187,6 @@ const ROLE_LABELS = {
 function configPayload() {
   return {
     adhkar: ADHKAR,
-    grades: GRADES,
-    systems: SYSTEMS,
-    sectionsBySystemGrade: SECTIONS_BY_SYSTEM_GRADE,
-    defaultSection: DEFAULT_SECTION,
-    tracksByGrade: TRACKS_BY_GRADE,
     prayerPlaces: PRAYER_PLACES,
     sections: SECTIONS,
     totalItems: TOTAL_ITEMS,
@@ -251,16 +211,6 @@ module.exports = {
   WEEK_ORDER,
   ADHKAR,
   PRAYER_PLACES,
-  SYSTEMS,
-  GRADES,
-  SECTIONS_BY_SYSTEM_GRADE,
-  DEFAULT_SECTION,
-  sectionsFor,
-  studentContext,
-  subjectApplies,
-  subjectOrder,
-  TRACKS_BY_GRADE,
-  SUBJECT_DEFAULTS,
   DEFAULT_SUBJECTS,
   computeSheet,
   parseDay,
