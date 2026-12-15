@@ -45,15 +45,20 @@ const STUDENT_PLAN = [
 
 // مواد المذاكرة لازم تكون موجودة دايمًا (مش جزء من البيانات التجريبية)
 async function ensureSubjects() {
-  const n = await db.prepare('SELECT COUNT(*) AS n FROM subjects').get().n;
+  const subjRow = await db.prepare('SELECT COUNT(*) AS n FROM subjects').get();
+  const n = Number(subjRow ? subjRow.n : 0);
   if (n > 0) return;
   const ins = db.prepare('INSERT INTO subjects (name, kind, weekly_target_minutes, sort) VALUES (?,?,?,?)');
-  D.DEFAULT_SUBJECTS.forEach((s, i) => ins.run(s.name, s.kind, s.weekly_target_minutes, i));
+  for (let i = 0; i < D.DEFAULT_SUBJECTS.length; i++) {
+    const s = D.DEFAULT_SUBJECTS[i];
+    await ins.run(s.name, s.kind, s.weekly_target_minutes, i);
+  }
 }
 
 async function seed({ force = false } = {}) {
   await ensureSubjects();
-  const count = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  const usersRow = await db.prepare('SELECT COUNT(*) AS n FROM users').get();
+  const count = Number(usersRow ? usersRow.n : 0);
   if (count > 0 && !force) return { seeded: false, reason: 'already has data' };
   if (force) {
     await db.exec('DELETE FROM messages; DELETE FROM sheets; DELETE FROM sessions; DELETE FROM codes; DELETE FROM users; DELETE FROM groups;');

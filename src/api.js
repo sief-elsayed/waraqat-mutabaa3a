@@ -668,7 +668,7 @@ router.post('/messages/read', requireAuth, async (req, res) => {
   if (!ids.length) return res.json({ ok: true, updated: 0 });
   const stmtRead = await db.prepare("UPDATE messages SET read_at = datetime('now') WHERE id = ? AND to_id = ? AND read_at IS NULL");
   let updated = 0;
-  for (const id of ids) updated += stmtRead.run(id, req.user.id).changes;
+  for (const id of ids) updated += (await stmtRead.run(id, req.user.id)).changes;
   res.json({ ok: true, updated });
 });
 
