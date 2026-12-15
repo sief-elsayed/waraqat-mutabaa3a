@@ -21,6 +21,7 @@ const S = {
   cur: { subjectId: null, name: '', tab: 'outline', data: null, editingUnit: null, editingLesson: null, addingUnit: false, addingLesson: null, qForm: null, building: false, picked: {} },
   exams: { data: null },
   att: { data: null, timer: null },
+  sub: { id: null, name: '' },
   home: null,
   tick: null,
 };
@@ -186,6 +187,7 @@ function tabsHtml() {
   const pills = [['report', 'التقرير']];
   if (S.me.role !== 'student') pills.push(['group', 'المجموعة']);
   if (LEARN_UI && S.me.role === 'student') pills.push(['exams', 'الامتحانات']);
+  if (LEARN_UI && S.me.role !== 'student') pills.push(['exams', 'الامتحانات']);
   if (S.me.role !== 'student') pills.push(['codes', 'الأكواد']);
   if (S.me.role === 'admin' || S.me.role === 'supervisor') pills.push(['subjects', 'المواد']);
   return `
@@ -233,6 +235,13 @@ async function renderHome() {
   }
   if (!pinned.length && d.unread.length) {
     body += `<div class="card tight"><div class="person-row"><div class="nm"><b>عندك ${d.unread.length} رسالة جديدة</b><span>افتح صفحة الرسائل عشان تشوفها</span></div><button class="btn small" data-act="go" data-view="messages">الرسائل</button></div></div>`;
+  }
+
+  if (d.context_notice && d.context_notice.kind === 'section_missing') {
+    body += `<div class="banner warn">
+      <div class="b-head"><span class="bar"></span>${esc(d.context_notice.title)}</div>
+      <div class="b-body">${esc(d.context_notice.body)}</div>
+    </div>`;
   }
 
   if (u.role === 'student') {
@@ -764,6 +773,13 @@ async function renderGroup() {
     </div>`;
   }
 
+  if (d.section_missing_count) {
+    body += `<div class="banner warn">
+      <div class="b-head"><span class="bar"></span>${num(d.section_missing_count)} ${d.section_missing_count === 1 ? 'طالب' : 'طلاب'} من غير شعبة</div>
+      <div class="b-body">موادهم ناقصة ومش ظاهرلهم منهجهم كامل. اضغط «تعديل» على الطالب وحدد شعبتة.</div>
+    </div>`;
+  }
+
   body += `<div class="card">
     ${secTitle('تفاصيل المجموعة (اليوم)', d.today_label)}
     ${d.groups.length > 1 ? `<div class="field"><label>فلتر المجموعة</label>
@@ -774,7 +790,7 @@ async function renderGroup() {
     ${filtered.length ? filtered.map((s) => `
       <div class="person-row">
         <div class="nm">
-          <b>${esc(s.name)}</b>${s.saved_today && s.today_study < target ? ' <span class="chip">تقصير</span>' : ''}
+          <b>${esc(s.name)}</b>${s.section_missing ? ' <span class="chip">شعبة ناقصة</span>' : ''}${s.saved_today && s.today_study < target ? ' <span class="chip">تقصير</span>' : ''}
           <span>${esc(metaLine([s.group_name, !(s.group_name || '').includes(s.stage || '\u0000') ? s.stage : null, s.saved_today ? `النهارده ${num(s.today_study)} س / ${num(s.today_points)} نقطة` : 'ما سجلش النهارده']))}</span>
         </div>
         <div class="val">${num(s.week_points)}<small>نقاط الأسبوع</small></div>
@@ -921,7 +937,7 @@ async function renderSubjects() {
 
   body += `<div class="card">
     <div class="list-head"><span class="lg-title">${esc(S.subj.system)} · ${esc(S.subj.grade)}${S.subj.section ? ' · ' + esc(S.subj.section) : ''}</span>
-      <button class="btn small" data-act="subj-add">＋ مادة</button>
+      <button class="btn small" data-act="subj-new">＋ مادة</button>
     </div>
     ${S.subj.adding ? `<div class="srow editing">
       <div class="field"><label>اسم المادة الجديدة</label><input class="input" id="n-name" placeholder="مثال: الرياضيات"></div>
@@ -1176,11 +1192,11 @@ function subjectRow(s) {
   </div>`;
 }
 
-function subjectsCard(day) {
+function subjectsCard(day, sharedOnly) {
   const rel = day.subjects.filter((s) => s.kind === 'religious');
   const wor = day.subjects.filter((s) => s.kind === 'worldly');
   return `<div class="card">
-    ${secTitle('مواد المذاكرة', 'دقايق الأسبوع / المستهدف')}
+    ${secTitle('مواد المذاكرة', sharedOnly ? 'المواد المشتركة بس — شعبتك لسه مش متحددة' : 'دقايق الأسبوع / المستهدف')}
     <div class="subj-group">ديني</div>
     ${rel.map(subjectRow).join('')}
     <div class="subj-group">دنيوي</div>
@@ -1219,7 +1235,8 @@ function reviewCard(day) {
 
 function daySections(day) {
   if (!day) return '';
-  return prayerCard(day) + timerCard(day) + adhkarCard(day) + subjectsCard(day) + reviewCard(day);
+  const sharedOnly = !!(S.home && S.home.context_notice && S.home.context_notice.kind === 'section_missing');
+  return prayerCard(day) + timerCard(day) + adhkarCard(day) + subjectsCard(day, sharedOnly) + reviewCard(day);
 }
 
 function startTicker() {
@@ -1320,6 +1337,7 @@ async function go(view) {
     else if (view === 'curriculum') await renderCurriculum();
     else if (view === 'exams') await renderExams();
     else if (view === 'attempt') await renderAttempt();
+    else if (view === 'subject') await renderSubjectDetail();
     else if (view === 'settings') await renderSettings();
   } catch (e) {
     if (e.status === 401) return;
@@ -1403,7 +1421,7 @@ async function onClick(e) {
     if (act === 'subj-section') { S.subj.section = el.value; S.subj.editing = null; S.subj.adding = false; return renderSubjects(); }
     if (act === 'subj-edit') { S.subj.editing = Number(el.dataset.id); S.subj.adding = false; return renderSubjects(); }
     if (act === 'subj-cancel') { S.subj.editing = null; S.subj.adding = false; return renderSubjects(); }
-    if (act === 'subj-add') { S.subj.adding = true; S.subj.editing = null; return renderSubjects(); }
+    if (act === 'subj-new') { S.subj.adding = true; S.subj.editing = null; return renderSubjects(); }
     if (act === 'subj-create') {
       const name = document.getElementById('n-name').value.trim();
       if (name.length < 2) return toast('اكتب اسم المادة');
@@ -1464,6 +1482,8 @@ async function onClick(e) {
         stage: document.getElementById('u-stage').value,
         section: document.getElementById('u-section').value || null,
       };
+      const secs = (S.config.sectionsBySystemGrade || {})[body.system + '|' + body.stage] || [];
+      if (secs.length && !body.section) return toast('الصف ده فيه شعب — اختار الشعبة الأول', true);
       const r = await api('/api/users/' + id, { method: 'PATCH', body });
       const ch = r.subjects_changed || {};
       S.group.editing = null;
@@ -1546,6 +1566,14 @@ async function onClick(e) {
       if (name.length < 3) return toast('اكتب اسم الطالب كامل.', true);
       el.disabled = true;
       const system = (document.getElementById('s-system') || {}).value || '';
+      const grp = (S.codes.data && S.codes.data.groups || []).find((g) => String(g.id) === String(group_id));
+      if (grp) {
+        const sys = system || grp.system || 'عام';
+        const gr = stage || grp.grade || '';
+        const secs = (S.config.sectionsBySystemGrade || {})[sys + '|' + gr] || [];
+        const sec = grp.section || '';
+        if (secs.length && !sec) return toast(`الصف ده فيه شعب (${secs.join(' · ')}) — لازم تحدد شعبة الطالب من شاشة المجموعة.`, true);
+      }
       const r = await api('/api/students', { body: { name, group_id, stage, system } });
       S.codes.newCode = { code: r.code, person: r.student.name, reusable: r.reusable };
       toast('اتضاف الطالب ✓');

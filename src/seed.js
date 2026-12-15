@@ -271,6 +271,111 @@ async function seed({ force = false } = {}) {
       }
     }
 
+    /* -------- منهج وأسئلة وامتحان تجريبيين — بيانات عرض فقط --------
+       أسماء الوحدات والدروس دي مكتوبة من معرفة عامة، مش منقولة من توزيع منهج رسمي،
+       وعشان كده مش بتتزرع في داتابيز المعهد. بتتفتح بـ DEMO_CURRICULUM=1 للعرض بس. */
+    if (process.env.DEMO_CURRICULUM === '1') {
+      /* -------- منهج وأسئلة وامتحان تجريبيين (داتا عرض — الأدمن يقدر يمسحها) -------- */
+      const subjOf = (name, system, grade, section) =>
+        allSubjects.find((x) => x.name === name && x.system === system && x.grade === grade && (!section || x.section === section));
+
+      const CURRICULUM = [
+        {
+          subject: subjOf('الفيزياء', 'عام', 'ثالثة ثانوي', 'علوم'),
+          units: [
+            ['الوحدة الأولى: الموجات', ['الحركة الموجية', 'الموجات المستعرضة والطولية', 'خصائص الموجات الصوتية']],
+            ['الوحدة الثانية: الكهربية التيارية', ['التيار الكهربي وقانون أوم', 'توصيل المقاومات على التوالي والتوازي']],
+          ],
+        },
+        {
+          subject: subjOf('الكيمياء', 'عام', 'ثالثة ثانوي', 'علوم'),
+          units: [['الوحدة الأولى: الكيمياء الكهربية', ['الخلايا الجلفانية', 'التآكل والوقاية منه', 'التحليل الكهربي']]],
+        },
+        {
+          subject: subjOf('الأحياء', 'عام', 'ثالثة ثانوي', 'علوم'),
+          units: [['الوحدة الأولى: الدعامة والحركة', ['الدعامة في النبات', 'الدعامة في الحيوان', 'الحركة في الإنسان']]],
+        },
+        {
+          subject: subjOf('فقه', 'all', null, null),
+          units: [['الوحدة الأولى: الطهارة', ['الوضوء وشروطه', 'الغسل والتيمم']]],
+        },
+      ];
+
+      const insUnit = await db.prepare('INSERT INTO units (subject_id, title, sort, active) VALUES (?,?,?,1)');
+      const insLesson = await db.prepare('INSERT INTO lessons (unit_id, title, sort, active) VALUES (?,?,?,1)');
+      const lessonIds = {};
+      for (const c of CURRICULUM) {
+        if (!c.subject) continue;
+        let ui = 0;
+        for (const [utitle, lessons] of c.units) {
+          const uid = (await insUnit.run(c.subject.id, utitle, ui++)).lastInsertRowid;
+          let li = 0;
+          for (const l of lessons) {
+            const lid = (await insLesson.run(uid, l, li++)).lastInsertRowid;
+            lessonIds[c.subject.name + '|' + l] = lid;
+          }
+        }
+      }
+
+      const physics = subjOf('الفيزياء', 'عام', 'ثالثة ثانوي', 'علوم');
+      const insQ = await db.prepare(
+        'INSERT INTO questions (subject_id, lesson_id, type, text, options, answer, mark, active, created_at) VALUES (?,?,?,?,?,?,?,1,datetime(\'now\'))'
+      );
+      const qIds = [];
+      if (physics) {
+        qIds.push((await insQ.run(physics.id, lessonIds['الفيزياء|خصائص الموجات الصوتية'] || null, 'mcq', 'وحدة قياس التردد هي:', JSON.stringify(['الهيرتز', 'المتر', 'الثانية', 'الجول']), '0', 2)).lastInsertRowid);
+        qIds.push((await insQ.run(physics.id, lessonIds['الفيزياء|الحركة الموجية'] || null, 'mcq', 'العلاقة بين سرعة الموجة وطولها الموجي وترددها:', JSON.stringify(['ع = λ × ت', 'ع = λ ÷ ت', 'ت = ع × λ', 'λ = ع × ت']), '0', 2)).lastInsertRowid);
+        qIds.push((await insQ.run(physics.id, lessonIds['الفيزياء|التيار الكهربي وقانون أوم'] || null, 'tf', 'المقاومة الكهربية تزيد بزيادة طول السلك', null, 'true', 1)).lastInsertRowid);
+        qIds.push((await insQ.run(physics.id, null, 'short', 'اشرح الفرق بين الموجة المستعرضة والموجة الطولية بمثال لكل منهما.', null, null, 3)).lastInsertRowid);
+      }
+
+      if (physics && qIds.length) {
+        const examId = (await db.prepare(
+          'INSERT INTO exams (subject_id, title, time_limit_minutes, active, created_by, created_at) VALUES (?,?,?,1,?,datetime(\'now\'))'
+        ).run(physics.id, 'امتحان الفيزياء — الوحدة الأولى', 20, admin)).lastInsertRowid;
+        let qi = 0;
+        for (const qid of qIds) {
+          await db.prepare('INSERT INTO exam_questions (exam_id, question_id, sort) VALUES (?,?,?)').run(examId, qid, qi++);
+        }
+        // محاولات مصححة عشان شاشة النتايج يبان فيها متوسط حقيقي
+        const tries = [
+          { idx: 0, answers: ['0', '0', 'true', 'الموجة المستعرضة تهتز فيها الجزيئات عموديًا على اتجاه انتشار الموجة مثل موجات الضوء، والطولية في اتجاه الانتشار مثل الصوت.'], shortMark: 3 },
+          { idx: 1, answers: ['0', '2', 'true', 'الموجة المستعرضة حركتها عمودية والطولية أفقية.'], shortMark: 2 },
+          { idx: 2, answers: ['1', '0', 'false', ''], shortMark: null },
+        ];
+        const insAtt = await db.prepare(
+          "INSERT INTO attempts (exam_id, student_id, started_at, submitted_at, answers, score, auto_score, manual_pending, status) VALUES (?,?,datetime('now','-2 hours'),datetime('now','-100 minutes'),?,?,?,?,?)"
+        );
+        for (const t of tries) {
+          const st = students[t.idx];
+          if (!st) continue;
+          const qRows = await db.prepare(
+            'SELECT q.* FROM exam_questions eq JOIN questions q ON q.id = eq.question_id WHERE eq.exam_id = ? ORDER BY eq.sort'
+          ).all(examId);
+          const answers = [];
+          let auto = 0;
+          let pending = 0;
+          for (let i = 0; i < qRows.length; i++) {
+            const q = qRows[i];
+            const value = t.answers[i] || null;
+            let finalMark = null;
+            if (q.type === 'mcq' || q.type === 'tf') {
+              finalMark = value != null && String(value) === String(q.answer) ? q.mark : 0;
+              auto += finalMark;
+            } else if (value) {
+              finalMark = t.shortMark;
+              if (finalMark == null) pending += 1;
+            }
+            answers.push({ qid: q.id, value, final_mark: finalMark, mark: q.mark });
+          }
+          const score = answers.reduce((a, x) => a + (Number(x.final_mark) || 0), 0);
+          await insAtt.run(examId, st.id, JSON.stringify(answers), score, auto, pending, pending ? 'submitted' : 'graded');
+        }
+      }
+
+
+    }
+
     const byKey = {
       admin,
       supervisor,

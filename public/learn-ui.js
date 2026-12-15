@@ -248,12 +248,23 @@ async function renderExams() {
   const d = await api('/api/exams');
   S.exams.data = d;
   const list = d.exams || [];
+  const staff = S.me.role !== 'student';
   const body = `<div class="card">
     ${secTitle('الامتحانات', list.length ? `${list.length} امتحان` : '')}
-    ${list.length ? list.map(examCard).join('') : '<div class="empty">مفيش امتحانات متاحة لموادك دلوقتي.</div>'}
-    <div class="hint">الامتحان بيبدأ لما تضغط «ابدأ»، والوقت بيعدّ من اللحظة دي.</div>
+    ${list.length ? list.map((e) => (staff ? examStaffCard(e) : examCard(e))).join('') : '<div class="empty">مفيش امتحانات متاحة دلوقتي.</div>'}
+    ${staff ? '<div class="hint">النتايج بتظهر لكل الطلاب اللي عملوا الامتحان في مجموعتك، مع متوسط الفصل.</div>' : '<div class="hint">الامتحان بيبدأ لما تضغط «ابدأ»، والوقت بيعدّ من اللحظة دي.</div>'}
+    ${S.cur.results ? '<div class="results-box" id="x-results">جاري تحميل النتايج…</div>' : ''}
   </div>`;
   shell(body);
+  if (S.cur.results) await loadResults(S.cur.results);
+}
+
+function examStaffCard(e) {
+  return `<div class="exam-card">
+    <div class="s-main"><b>${esc(e.title)}</b>
+      <span class="s-meta">${esc(metaLine([e.subject_name, questionsCount(e.questions_count), marksCount(e.total_mark), `${num(e.time_limit_minutes)} دقيقة`]))}</span></div>
+    <button class="btn small outline" data-act="exam-results" data-id="${e.id}">النتائج</button>
+  </div>`;
 }
 
 function attemptQuestion(q, reveal) {
@@ -363,6 +374,10 @@ async function onLearnClick(e) {
   const act = el.dataset.act;
   const id = Number(el.dataset.id);
 
+  if (act === 'subj-view') {
+    S.sub = { id, name: el.dataset.name || '' };
+    return go('subject');
+  }
   if (act === 'subj-open') {
     S.cur = { subjectId: id, name: el.dataset.name || '', tab: 'outline', data: null, editingUnit: null, editingLesson: null, addingUnit: false, addingLesson: null, qForm: null, building: false, results: null };
     return go('curriculum');
@@ -509,11 +524,13 @@ async function onLearnClick(e) {
   }
   if (act === 'exam-results') {
     S.cur.results = id;
+    if (S.view === 'exams') return renderExams();
     await renderCurriculum();
     return;
   }
   if (act === 'exam-results-close') {
     S.cur.results = null;
+    if (S.view === 'exams') return renderExams();
     return renderCurriculum();
   }
 
@@ -544,3 +561,29 @@ document.addEventListener('change', (e) => {
     renderCurriculum();
   }
 });
+
+/* ------------------------------------------- تفاصيل المادة للطالب (منهج مقروء) */
+
+async function renderSubjectDetail() {
+  loading();
+  const d = await api('/api/subjects/' + S.sub.id + '/outline');
+  const units = d.units || [];
+  const lessonsTotal = units.reduce((a, u) => a + u.lessons.length, 0);
+  const body = `<div class="card">
+      ${secTitle(d.subject.name, metaLine([d.subject.system === 'all' ? 'كل الأنظمة' : d.subject.system, d.subject.grade, d.subject.section]))}
+      <div class="stat-row">
+        <div class="stat"><b>${num(units.length)}</b><small>وحدة</small></div>
+        <div class="stat"><b>${num(lessonsTotal)}</b><small>درس</small></div>
+      </div>
+    </div>
+    ${units.length
+      ? units.map((u, i) => `<div class="card unit-card">
+          <div class="unit-head"><div class="s-main"><b>${esc(u.title)}</b><span class="s-meta">${lessonsCount(u.lessons.length)}</span></div>
+            <span class="unit-n">${num(i + 1)}</span></div>
+          ${u.lessons.length
+            ? u.lessons.map((l, j) => `<div class="lesson"><span class="lesson-n">${num(j + 1)}</span><div class="s-main"><b>${esc(l.title)}</b>${l.note ? `<span class="s-meta">${esc(l.note)}</span>` : ''}</div></div>`).join('')
+            : '<div class="empty">مفيش دروس متضافة في الوحدة دي</div>'}
+        </div>`).join('')
+      : '<div class="card"><div class="empty">المنهج لسه مش متضاف للمادة دي.</div></div>'}`;
+  shell(body);
+}

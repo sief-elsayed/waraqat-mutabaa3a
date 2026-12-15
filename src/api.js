@@ -62,6 +62,26 @@ function publicUser(u) {
     system: ctxOf(u).system,
     section: ctxOf(u).section,
     section_own: u.section || null,
+    section_missing: sectionState(u, { system: u.group_system, grade: u.group_grade, section: u.group_section }).missing,
+  };
+}
+
+/** هل الصف ده فيه شعب؟ لو أيوة، الشعبة إجبارية ومينفعش طالب يفضل من غيرها */
+function sectionNeeded(system, grade) {
+  return D.sectionsFor(system || 'عام', grade || '').length > 0;
+}
+
+/** حالة الشعبة للطالب: مطلوبة؟ ناقصة؟ وإيه الاختيارات */
+function sectionState(user, group) {
+  const ctx = D.studentContext(user || {}, group || {});
+  const options = D.sectionsFor(ctx.system, ctx.grade);
+  return {
+    system: ctx.system,
+    grade: ctx.grade,
+    section: ctx.section,
+    options,
+    needed: options.length > 0,
+    missing: options.length > 0 && !ctx.section,
   };
 }
 
@@ -357,6 +377,8 @@ router.get('/home', requireAuth, async (req, res) => {
           id: g.id,
           name: g.name,
           grade: g.grade,
+          system: g.system,
+          section: g.section,
           leader_name: leader ? leader.name : '—',
           students: inGroup.length,
           avg_points: inGroup.length ? Math.round(inGroup.reduce((a, r) => a + r.week_points, 0) / inGroup.length) : 0,
@@ -379,6 +401,17 @@ router.get('/home', requireAuth, async (req, res) => {
     };
   }
 
+  if (user.role === 'student') {
+    const st = sectionState(user, { system: user.group_system, grade: user.group_grade, section: user.group_section });
+    if (st.missing) {
+      payload.context_notice = {
+        kind: 'section_missing',
+        title: 'شعبتك لسه مش متحددة',
+        body: `إنت في ${st.grade}، والصف ده فيه شعب (${st.options.join(' · ')}). المواد اللي ظاهرة تحت دي المواد المشتركة بس — قول لقائد مجموعتك يحدد شعبتك عشان تظهرلك موادك كاملة.`,
+        options: st.options,
+      };
+    }
+  }
   res.json(payload);
 });
 
@@ -730,6 +763,8 @@ router.get('/group', requireAuth, async (req, res) => {
         id: g.id,
         name: g.name,
         grade: g.grade,
+        system: g.system,
+        section: g.section,
         leader_name: leader ? leader.name : null,
         students: inGroup.length,
         avg_week_points: inGroup.length ? Math.round(inGroup.reduce((a, s) => a + s.week_points, 0) / inGroup.length) : 0,
@@ -738,7 +773,15 @@ router.get('/group', requireAuth, async (req, res) => {
           : 0,
       });
   }
-  res.json({ today, today_label: D.arabicDate(today), students, groups, grades: await gradesList(), people: await recipientsFor(user) });
+  res.json({
+    today,
+    today_label: D.arabicDate(today),
+    students,
+    groups,
+    grades: await gradesList(),
+    section_missing_count: students.filter((s) => s.section_missing).length,
+    people: await recipientsFor(user),
+  });
 });
 
 /* -------------------------------------------------------------------- codes */
@@ -860,6 +903,9 @@ router.post('/students', requireAuth, async (req, res) => {
   const stage = String(body.stage || '').trim() || null;
   const system = body.system ? String(body.system) : null;
   const section = body.section ? String(body.section) : null;
+  const grp = await stmt.groupById.get(groupId);
+  const st = sectionState({ stage, system, section }, { system: grp.system, grade: grp.grade, section: grp.section });
+  if (st.missing) return fail(res, 400, `الصف ده فيه شعب (${st.options.join(' · ')}) — لازم تحدد شعبة الطالب.`);
   const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, system, section, created_at) VALUES (?, 'student', ?, ?, ?, ?, datetime('now'))")
     .run(name, groupId, stage, system, section);
   const studentId = info.lastInsertRowid;
@@ -888,6 +934,11 @@ router.post('/people', requireAuth, async (req, res) => {
   const stage = String(body.stage || '').trim() || null;
   const system = body.system ? String(body.system) : null;
   const section = body.section ? String(body.section) : null;
+  if (role === 'student') {
+    const grp = groupId ? await stmt.groupById.get(groupId) : null;
+    const st = sectionState({ stage, system, section }, grp ? { system: grp.system, grade: grp.grade, section: grp.section } : {});
+    if (st.missing) return fail(res, 400, `الصف ده فيه شعب (${st.options.join(' · ')}) — لازم تحدد شعبة الطالب.`);
+  }
   const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, system, section, created_at) VALUES (?,?,?,?,?,?,datetime('now'))").run(name, role, groupId, stage, system, section);
   const person = await stmt.userById.get(info.lastInsertRowid);
   let code = null;
@@ -922,12 +973,18 @@ router.patch('/users/:id', requireAuth, async (req, res) => {
   const name = body.name !== undefined ? String(body.name).trim() : target.name;
   const stage = body.stage !== undefined ? String(body.stage).trim() || null : target.stage;
   const groupId = body.group_id !== undefined ? (body.group_id ? Number(body.group_id) : null) : target.group_id;
-  const system = body.system !== undefined ? (String(body.system).trim() || null) : (target.system || null);
-  const section = body.section !== undefined ? (String(body.section).trim() || null) : (target.section || null);
+  const pickText = (v) => (v == null || String(v) === 'null' ? null : String(v).trim() || null);
+  const system = body.system !== undefined ? pickText(body.system) : (target.system || null);
+  const section = body.section !== undefined ? pickText(body.section) : (target.section || null);
   const active = body.active !== undefined ? (body.active ? 1 : 0) : target.active;
   const role = body.role !== undefined ? String(body.role) : target.role;
   if (!['student', 'leader', 'supervisor', 'admin'].includes(role)) return fail(res, 400, 'الدور غير صحيح.');
 
+  const grpAfter = groupId ? await stmt.groupById.get(groupId) : null;
+  const stAfter = sectionState({ stage, system, section }, grpAfter ? { system: grpAfter.system, grade: grpAfter.grade, section: grpAfter.section } : {});
+  if (role === 'student' && stAfter.missing) {
+    return fail(res, 400, `النظام/الصف ده فيه شعب (${stAfter.options.join(' · ')}) — لازم تحدد الشعبة في نفس الخطوة.`);
+  }
   const before = (await subjectsFor(ctxOf(target))).map((x) => x.id).sort();
   await db.prepare('UPDATE users SET name = ?, stage = ?, group_id = ?, active = ?, role = ?, system = ?, section = ? WHERE id = ?').run(
     name,
@@ -1374,6 +1431,14 @@ router.post('/settings', requireAuth, async (req, res) => {
 
 /* ------------------------------------------------- المنهج: وحدات ودروس */
 
+// المنهج والامتحانات مقفولين (قرار المستخدم ١٥/١٢: التطبيق للمتابعة بس).
+// الداتا والجداول موجودة ومش بتتمسح — المسارات بترجع 404 والواجهة مخفية.
+const LEARN_ENABLED = process.env.LEARN_ENABLED === '1';
+router.use(['/admin/units', '/admin/lessons', '/admin/questions', '/admin/exams', '/exams', '/attempts'], (req, res, next) => {
+  if (LEARN_ENABLED) return next();
+  return fail(res, 404, 'مش موجود.');
+});
+
 function canManageCurriculum(u) {
   return u.role === 'admin' || u.role === 'supervisor';
 }
@@ -1403,6 +1468,7 @@ async function outlineOf(subjectId) {
 }
 
 router.get('/subjects/:id/outline', requireAuth, async (req, res) => {
+  if (!LEARN_ENABLED) return fail(res, 404, 'مش موجود.');
   const subject = await subjectById(req.params.id);
   if (!subject) return fail(res, 404, 'المادة مش موجودة.');
   res.json({
