@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "ورقة المتابعة",
+  "short_name": "المتابعة",
+  "description": "متابعة يومية لحلقات تحفيظ القرآن: الصلاة والأذكار والسنن والمذاكرة والنوم، مع تقرير أسبوعي وترتيب المجموعة.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f8f1d5",
+  "theme_color": "#1f4c2b",
+  "categories": ["education", "productivity"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
