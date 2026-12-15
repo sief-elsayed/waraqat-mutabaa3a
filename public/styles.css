@@ -532,3 +532,48 @@ table.rep tfoot td { font-weight: 900; color: var(--green); background: #f4f7ec;
 .banner.warn { background: #fdf3e3; border: 1px solid #f0dcae; }
 .banner.warn .b-head { color: #8a5a06; }
 .banner.warn .b-head .bar { background: var(--red); }
+
+/* ------------------------------------------- تقرير الطالب الأسبوعي */
+
+.avg-row { margin: 4px 0 6px; }
+.week-nav { margin: 8px 0 10px; }
+.week-nav .btn { flex: 1 1 0; }
+
+.pct-grid { display: flex; gap: 8px; }
+.pct-box { flex: 1 1 0; border-radius: 14px; padding: 12px 8px; text-align: center; background: #faf7ea; border: 1px solid var(--line); }
+.pct-box b { display: block; font-size: 20px; font-weight: 900; line-height: 1.2; }
+.pct-box small { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.pct-box.pass { background: #eaf3e2; border-color: #cfe3c0; }
+.pct-box.pass b { color: var(--green); }
+.pct-box.warn { background: #fdf6e2; border-color: #f0e0b0; }
+.pct-box.warn b { color: #8a5a06; }
+.pct-box.short { background: #fdeceb; border-color: #f3c9c6; }
+.pct-box.short b { color: var(--red); }
+.pct-box.neutral b { color: var(--ink); }
+
+.defs { margin-top: 10px; font-size: 11px; color: var(--muted); line-height: 1.7; }
+
+.day-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px dashed #eee9d8; flex-wrap: wrap; }
+.day-row:last-child { border-bottom: 0; }
+.day-row.missed { opacity: .72; }
+.day-name { flex: 0 0 62px; }
+.day-name b { display: block; font-size: 13px; font-weight: 800; }
+.day-name span { font-size: 10.5px; color: var(--muted); }
+.day-h, .day-p { flex: 0 0 54px; text-align: center; }
+.day-h b, .day-p b { display: block; font-size: 14px; font-weight: 900; color: var(--green); }
+.day-h small, .day-p small { font-size: 9.5px; color: var(--muted); }
+.day-flags { flex: 1 1 140px; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-start; }
+.tag { font-size: 10px; padding: 2px 7px; border-radius: 8px; background: #f3eeda; color: #6b6446; white-space: nowrap; }
+.tag.ok { background: #eaf3e2; color: var(--green); }
+.tag.off { background: #fdeceb; color: var(--red); }
+
+.cmp-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px dashed #eee9d8; font-size: 13px; }
+.cmp-row:last-child { border-bottom: 0; }
+.cmp-row span { flex: 0 0 92px; color: var(--muted); font-size: 12px; }
+.cmp-row b { flex: 1 1 auto; font-weight: 800; }
+.cmp-row i { flex: 0 0 auto; font-style: normal; font-size: 11.5px; font-weight: 700; }
+.cmp-row i.up { color: var(--green); }
+.cmp-row i.down { color: var(--red); }
+
+.stu-nav { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.stu-nav .btn { flex: 1 1 0; }
