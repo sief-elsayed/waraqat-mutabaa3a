@@ -5,6 +5,8 @@
 const appEl = document.getElementById('app');
 // شاشات المنهج والامتحانات لسه بتتراجع — بتتفتح لما يبقى جاهز
 const LEARN_UI = false;
+// المواد اتشالت من التطبيق — الورقة بتسجل إجمالي دقايق المذاكرة من غير مادة
+const SUBJECTS_UI = false;
 const toastEl = document.getElementById('toast');
 
 const S = {
@@ -189,7 +191,7 @@ function tabsHtml() {
   if (LEARN_UI && S.me.role === 'student') pills.push(['exams', 'الامتحانات']);
   if (LEARN_UI && S.me.role !== 'student') pills.push(['exams', 'الامتحانات']);
   if (S.me.role !== 'student') pills.push(['codes', 'الأكواد']);
-  if (S.me.role === 'admin' || S.me.role === 'supervisor') pills.push(['subjects', 'المواد']);
+  if (SUBJECTS_UI && (S.me.role === 'admin' || S.me.role === 'supervisor')) pills.push(['subjects', 'المواد']);
   return `
     <nav class="tabs">
       ${tabs.map(([v, l]) => `<button class="tab ${S.view === v ? 'active' : ''}" data-act="go" data-view="${v}">${l}</button>`).join('')}
@@ -237,7 +239,7 @@ async function renderHome() {
     body += `<div class="card tight"><div class="person-row"><div class="nm"><b>عندك ${d.unread.length} رسالة جديدة</b><span>افتح صفحة الرسائل عشان تشوفها</span></div><button class="btn small" data-act="go" data-view="messages">الرسائل</button></div></div>`;
   }
 
-  if (d.context_notice && d.context_notice.kind === 'section_missing') {
+  if (SUBJECTS_UI && d.context_notice && d.context_notice.kind === 'section_missing') {
     body += `<div class="banner warn">
       <div class="b-head"><span class="bar"></span>${esc(d.context_notice.title)}</div>
       <div class="b-body">${esc(d.context_notice.body)}</div>
@@ -773,7 +775,7 @@ async function renderGroup() {
     </div>`;
   }
 
-  if (d.section_missing_count) {
+  if (SUBJECTS_UI && d.section_missing_count) {
     body += `<div class="banner warn">
       <div class="b-head"><span class="bar"></span>${num(d.section_missing_count)} ${d.section_missing_count === 1 ? 'طالب' : 'طلاب'} من غير شعبة</div>
       <div class="b-body">موادهم ناقصة ومش ظاهرلهم منهجهم كامل. اضغط «تعديل» على الطالب وحدد شعبتة.</div>
@@ -790,7 +792,7 @@ async function renderGroup() {
     ${filtered.length ? filtered.map((s) => `
       <div class="person-row">
         <div class="nm">
-          <b>${esc(s.name)}</b>${s.section_missing ? ' <span class="chip">شعبة ناقصة</span>' : ''}${s.saved_today && s.today_study < target ? ' <span class="chip">تقصير</span>' : ''}
+          <b>${esc(s.name)}</b>${SUBJECTS_UI && s.section_missing ? ' <span class="chip">شعبة ناقصة</span>' : ''}${s.saved_today && s.today_study < target ? ' <span class="chip">تقصير</span>' : ''}
           <span>${esc(metaLine([s.group_name, !(s.group_name || '').includes(s.stage || '\u0000') ? s.stage : null, s.saved_today ? `النهارده ${num(s.today_study)} س / ${num(s.today_points)} نقطة` : 'ما سجلش النهارده']))}</span>
         </div>
         <div class="val">${num(s.week_points)}<small>نقاط الأسبوع</small></div>
@@ -805,29 +807,21 @@ async function renderGroup() {
 
   const ed = S.group.editing && d.students.find((x) => x.id === Number(S.group.editing));
   if (ed) {
-    const secs = (S.config.sectionsBySystemGrade || {})[(ed.system || 'عام') + '|' + (ed.stage || '')] || [];
     body += `<div class="card">
-      ${secTitle('تعديل بيانات ' + ed.name, 'النظام والصف والشعبة')}
+      ${secTitle('تعديل بيانات ' + ed.name, 'النظام والصف')}
       <div class="field"><label>الاسم</label><input class="input" id="u-name" value="${esc(ed.name)}"></div>
-      <div class="form-grid three">
+      <div class="form-grid">
         <div class="field"><label>النظام</label>
-          <select class="input" id="u-system" data-act="u-system">
+          <select class="input" id="u-system">
             ${(S.config.systems || []).map((x) => `<option value="${esc(x)}" ${x === ed.system ? 'selected' : ''}>${esc(x)}</option>`).join('')}
           </select>
         </div>
         <div class="field"><label>الصف</label>
-          <select class="input" id="u-stage" data-act="u-stage">
+          <select class="input" id="u-stage">
             ${(S.config.grades || []).map((x) => `<option value="${esc(x)}" ${x === ed.stage ? 'selected' : ''}>${esc(x)}</option>`).join('')}
           </select>
         </div>
-        <div class="field"><label>الشعبة</label>
-          <select class="input" id="u-section">
-            <option value="" ${!ed.section ? 'selected' : ''}>زي المجموعة</option>
-            ${secs.map((x) => `<option value="${esc(x)}" ${x === ed.section ? 'selected' : ''}>${esc(x)}</option>`).join('')}
-          </select>
-        </div>
       </div>
-      <div class="hint">لو غيّرت النظام أو الشعبة، مواد الطالب بتتغيّر على طول، وكل اللي سجّله قبل كده بيفضل في تاريخه.</div>
       <div class="btn-row end"><button class="btn small" data-act="stu-save" data-student="${ed.id}">حفظ</button>
         <button class="btn small outline" data-act="stu-cancel">إلغاء</button></div>
     </div>`;
@@ -841,14 +835,14 @@ async function renderGroup() {
 function codeItem(c) {
   return `<div class="code-item">
     <div class="code-line">
-      <code>${esc(c.code)}</code>
+      <code>${esc(c.code)}</code>${c.masked ? ' <span class="badge">متمسك</span>' : ''}
       <span class="badge">${esc(c.role_label)}</span>
       ${c.active ? '<span class="badge">شغال</span>' : '<span class="badge off">متوقف</span>'}
       <span class="badge ${c.reusable ? '' : 'one'}">${c.reusable ? 'مستمر' : `مرة واحدة · ${c.uses}/${c.max_uses}`}</span>
     </div>
     <div class="code-sub">${esc(c.person)}${c.group_name ? ' · ' + esc(c.group_name) : ''}${c.created_by_name ? ' · عمله ' + esc(c.created_by_name) : ''}</div>
     <div class="btn-row acts">
-      <button class="btn small outline" data-act="copy-code" data-code="${esc(c.code)}">نسخ</button>
+      ${c.masked ? '' : `<button class="btn small outline" data-act="copy-code" data-code="${esc(c.code)}">نسخ</button>`}
       <button class="btn small outline" data-act="toggle-code" data-id="${c.id}">${c.active ? 'إيقاف' : 'تشغيل'}</button>
       <button class="btn small danger" data-act="del-code" data-id="${c.id}">حذف</button>
     </div>
@@ -1079,6 +1073,7 @@ async function renderCodes() {
 
   body += `<div class="card">
     ${secTitle('الأكواد', `${d.codes.length} كود`)}
+    ${(d.codes || []).some((c) => c.masked) ? '<div class="hint">الأكواد اللي عملها غيرك متمسكة (••••). لو محتاج كود لحد، اعمله من فوق — الكود القديم مش هيتعرض عليك.</div>' : ''}
     ${d.codes.length ? d.codes.map(codeItem).join('') : '<div class="empty">مفيش أكواد لسه</div>'}
   </div>`;
 
@@ -1152,11 +1147,11 @@ function timerCard(day) {
         ${running ? `<button class="btn" data-act="timer-stop">إيقاف وحفظ</button>` : `<button class="btn" data-act="timer-start">ابدأ الجلسة</button>`}
       </div>
     </div>
-    <div class="field" style="margin-top:10px"><label>المادة اللي بتذاكرها</label>
+    ${SUBJECTS_UI && subjects.length ? `<div class="field" style="margin-top:10px"><label>المادة اللي بتذاكرها</label>
       <select class="input" id="timer-subject">
         ${subjects.map((s) => `<option value="${s.id}" ${String(s.id) === String(t.subject_id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
       </select>
-    </div>
+    </div>` : ''}
     <div class="hint">إجمالي النهارده ${num(t.total_study_hours)} ساعة (مكتوب + مؤقّت). المؤقّت بيتحسب في الورقة لما تحفظ.</div>
   </div>`;
 }
@@ -1215,7 +1210,7 @@ function reviewCard(day) {
             .map(
               (r) => `<div class="rev-row ${r.status === 'done' ? 'done' : ''}">
         <button class="rev-check" data-act="review-toggle" data-id="${r.id}" data-status="${r.status}">✓</button>
-        <div class="rev-t"><b>${esc(r.title)}</b>${r.subject_name ? `<span>${esc(r.subject_name)}</span>` : ''}</div>
+        <div class="rev-t"><b>${esc(r.title)}</b>${SUBJECTS_UI && r.subject_name ? `<span>${esc(r.subject_name)}</span>` : ''}</div>
         <button class="rev-del" data-act="review-del" data-id="${r.id}">×</button>
       </div>`
             )
@@ -1224,10 +1219,10 @@ function reviewCard(day) {
     }
     <div class="rev-add">
       <input class="input" id="rev-title" placeholder="إيه اللي محتاج مراجعة؟">
-      <select class="input" id="rev-subject">
+      ${SUBJECTS_UI ? `<select class="input" id="rev-subject">
         <option value="">من غير مادة</option>
         ${(day.subjects || []).map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}
-      </select>
+      </select>` : ''}
       <button class="btn small" data-act="review-add">أضف</button>
     </div>
   </div>`;
@@ -1236,7 +1231,7 @@ function reviewCard(day) {
 function daySections(day) {
   if (!day) return '';
   const sharedOnly = !!(S.home && S.home.context_notice && S.home.context_notice.kind === 'section_missing');
-  return prayerCard(day) + timerCard(day) + adhkarCard(day) + subjectsCard(day, sharedOnly) + reviewCard(day);
+  return prayerCard(day) + timerCard(day) + adhkarCard(day) + (SUBJECTS_UI ? subjectsCard(day, sharedOnly) : '') + reviewCard(day);
 }
 
 function startTicker() {
@@ -1459,20 +1454,6 @@ async function onClick(e) {
     }
     if (act === 'week-system') { S.week.system = el.value; return renderReport(); }
     if (act === 'stu-edit') { S.group.editing = Number(el.dataset.student); return renderGroup(); }
-    if (act === 'u-system') {
-      const grade = document.getElementById('u-stage').value;
-      const secs = (S.config.sectionsBySystemGrade || {})[el.value + '|' + grade] || [];
-      const sel = document.getElementById('u-section');
-      sel.innerHTML = '<option value="">زي المجموعة</option>' + secs.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
-      return;
-    }
-    if (act === 'u-stage') {
-      const system = document.getElementById('u-system').value;
-      const secs = (S.config.sectionsBySystemGrade || {})[system + '|' + el.value] || [];
-      const sel = document.getElementById('u-section');
-      sel.innerHTML = '<option value="">زي المجموعة</option>' + secs.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
-      return;
-    }
     if (act === 'stu-cancel') { S.group.editing = null; return renderGroup(); }
     if (act === 'stu-save') {
       const id = Number(el.dataset.student);
@@ -1480,14 +1461,11 @@ async function onClick(e) {
         name: document.getElementById('u-name').value.trim(),
         system: document.getElementById('u-system').value,
         stage: document.getElementById('u-stage').value,
-        section: document.getElementById('u-section').value || null,
       };
-      const secs = (S.config.sectionsBySystemGrade || {})[body.system + '|' + body.stage] || [];
-      if (secs.length && !body.section) return toast('الصف ده فيه شعب — اختار الشعبة الأول', true);
       const r = await api('/api/users/' + id, { method: 'PATCH', body });
       const ch = r.subjects_changed || {};
       S.group.editing = null;
-      toast(`اتحفظ ✓ ${ch.added || 0} مادة جديدة، ${ch.removed || 0} مادة خرجت من قايمته`);
+      toast('اتحفظ ✓');
       return renderGroup();
     }
     if (act === 'save-sheet') return saveSheet(el);
@@ -1567,7 +1545,7 @@ async function onClick(e) {
       el.disabled = true;
       const system = (document.getElementById('s-system') || {}).value || '';
       const grp = (S.codes.data && S.codes.data.groups || []).find((g) => String(g.id) === String(group_id));
-      if (grp) {
+      if (grp && SUBJECTS_UI) {
         const sys = system || grp.system || 'عام';
         const gr = stage || grp.grade || '';
         const secs = (S.config.sectionsBySystemGrade || {})[sys + '|' + gr] || [];
@@ -1616,7 +1594,8 @@ async function onClick(e) {
     }
     if (act === 'review-add') {
       const title = (document.getElementById('rev-title').value || '').trim();
-      const subj = document.getElementById('rev-subject').value;
+      const subjEl = document.getElementById('rev-subject');
+      const subj = subjEl ? subjEl.value : '';
       if (title.length < 2) return toast('اكتب اسم الحاجة الأول.', true);
       await api('/api/review', { body: { title, subject_id: subj ? Number(subj) : null } });
       toast('اتضافت للمراجعة ✓');

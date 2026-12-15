@@ -403,7 +403,7 @@ router.get('/home', requireAuth, async (req, res) => {
 
   if (user.role === 'student') {
     const st = sectionState(user, { system: user.group_system, grade: user.group_grade, section: user.group_section });
-    if (st.missing) {
+    if (SUBJECTS_ENABLED && st.missing) {
       payload.context_notice = {
         kind: 'section_missing',
         title: 'شعبتك لسه مش متحددة',
@@ -788,9 +788,11 @@ router.get('/group', requireAuth, async (req, res) => {
 
 // قائد المجموعة والمشرف العام بيعملوا أكواد لأي حد (ما عدا حسابات الأدمن)
 function canCreateCodeFor(user, target) {
-  if (!target) return false;
+  if (!target || !target.active) return false;
+  if (target.role === 'admin') return false;          // مفيش كود لحساب أدمن
   if (user.role === 'admin') return true;
-  if (user.role === 'supervisor' || user.role === 'leader') return target.role !== 'admin';
+  if (user.role === 'supervisor') return true;        // المشرف العام: أي حد ما عدا الأدمن
+  if (user.role === 'leader') return target.role === 'student'; // القائد: أي طالب في المعهد، مش قادة ولا مشرفين
   return false;
 }
 
@@ -804,13 +806,25 @@ async function codeRows(user) {
     )
     .all())
     .filter((c) => {
+      if (c.role === 'admin') return false; // مفيش كود لحساب أدمن، حتى للأدمن نفسه
       if (user.role === 'admin') return true;
-      if (user.role === 'supervisor' || user.role === 'leader') return c.role !== 'admin';
+      const mine = Number(c.created_by) === Number(user.id);
+      if (user.role === 'supervisor') {
+        // المشرف العام: الأكواد اللي عملها + أكواد الطلاب. مش بيشوف أكواد قادة ولا مشرفين تانيين.
+        return mine || c.role === 'student';
+      }
+      if (user.role === 'leader') {
+        // القائد: الأكواد اللي عملها + أكواد طلاب مجموعته بس.
+        return mine || (c.role === 'student' && Number(c.group_id) === Number(user.group_id));
+      }
       return false;
     });
   return rows.map((c) => ({
     id: c.id,
-    code: c.code,
+    // قيمة الكود بتظهر لصاحبه وللأدمن بس — غير كده بتتمسك (••••) عشان الشاشة تفضل مفيدة
+    // من غير ما حد يقرأ كود حد تاني وياخد جلسة بيه.
+    code: user.role === 'admin' || Number(c.created_by) === Number(user.id) ? c.code : '••••',
+    masked: !(user.role === 'admin' || Number(c.created_by) === Number(user.id)),
     person: c.name,
     role: c.role,
     role_label: D.ROLE_LABELS[c.role] || c.role,
@@ -830,11 +844,16 @@ async function codeRows(user) {
 router.get('/codes', requireAuth, async (req, res) => {
   const user = req.user;
   if (user.role === 'student') return fail(res, 403, 'مالكش صلاحية.');
-  const people = await db.prepare(
-      `SELECT u.*, g.name AS group_name FROM users u LEFT JOIN groups g ON g.id=u.group_id
-       WHERE u.active=1 AND (u.role <> 'admin' OR ? = 1) ORDER BY u.role, u.name`
-    )
-    .all(user.role === 'admin' ? 1 : 0);
+  // القايمة بتطابق نفس صلاحية إنشاء الكود بالظبط
+  const people = user.role === 'leader'
+    ? await db.prepare(
+        `SELECT u.*, g.name AS group_name FROM users u LEFT JOIN groups g ON g.id=u.group_id
+         WHERE u.active=1 AND u.role='student' ORDER BY g.name, u.name`
+      ).all()
+    : await db.prepare(
+        `SELECT u.*, g.name AS group_name FROM users u LEFT JOIN groups g ON g.id=u.group_id
+         WHERE u.active=1 AND u.role <> 'admin' ORDER BY u.role, u.name`
+      ).all();
   people.sort((a, b) => String(a.role).localeCompare(String(b.role)) || byArabicName(a, b));
   res.json({
     codes: await codeRows(user),
@@ -905,7 +924,7 @@ router.post('/students', requireAuth, async (req, res) => {
   const section = body.section ? String(body.section) : null;
   const grp = await stmt.groupById.get(groupId);
   const st = sectionState({ stage, system, section }, { system: grp.system, grade: grp.grade, section: grp.section });
-  if (st.missing) return fail(res, 400, `الصف ده فيه شعب (${st.options.join(' · ')}) — لازم تحدد شعبة الطالب.`);
+  if (SUBJECTS_ENABLED && st.missing) return fail(res, 400, `الصف ده فيه شعب (${st.options.join(' · ')}) — لازم تحدد شعبة الطالب.`);
   const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, system, section, created_at) VALUES (?, 'student', ?, ?, ?, ?, datetime('now'))")
     .run(name, groupId, stage, system, section);
   const studentId = info.lastInsertRowid;
@@ -937,7 +956,7 @@ router.post('/people', requireAuth, async (req, res) => {
   if (role === 'student') {
     const grp = groupId ? await stmt.groupById.get(groupId) : null;
     const st = sectionState({ stage, system, section }, grp ? { system: grp.system, grade: grp.grade, section: grp.section } : {});
-    if (st.missing) return fail(res, 400, `الصف ده فيه شعب (${st.options.join(' · ')}) — لازم تحدد شعبة الطالب.`);
+    if (SUBJECTS_ENABLED && st.missing) return fail(res, 400, `الصف ده فيه شعب (${st.options.join(' · ')}) — لازم تحدد شعبة الطالب.`);
   }
   const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, system, section, created_at) VALUES (?,?,?,?,?,?,datetime('now'))").run(name, role, groupId, stage, system, section);
   const person = await stmt.userById.get(info.lastInsertRowid);
@@ -982,7 +1001,7 @@ router.patch('/users/:id', requireAuth, async (req, res) => {
 
   const grpAfter = groupId ? await stmt.groupById.get(groupId) : null;
   const stAfter = sectionState({ stage, system, section }, grpAfter ? { system: grpAfter.system, grade: grpAfter.grade, section: grpAfter.section } : {});
-  if (role === 'student' && stAfter.missing) {
+  if (SUBJECTS_ENABLED && role === 'student' && stAfter.missing) {
     return fail(res, 400, `النظام/الصف ده فيه شعب (${stAfter.options.join(' · ')}) — لازم تحدد الشعبة في نفس الخطوة.`);
   }
   const before = (await subjectsFor(ctxOf(target))).map((x) => x.id).sort();
@@ -1130,7 +1149,7 @@ async function buildDay(student, date, now = new Date()) {
        WHERE r.student_id = ? ORDER BY (r.status = 'open') DESC, r.id DESC LIMIT 40`
     )
     .all(student.id))
-    .map((r) => ({ id: r.id, title: r.title, subject_name: r.subject_name, note: r.note, status: r.status, created_at: isoUtc(r.created_at) }));
+    .map((r) => ({ id: r.id, title: r.title, subject_name: SUBJECTS_ENABLED ? r.subject_name : null, note: r.note, status: r.status, created_at: isoUtc(r.created_at) }));
 
   const sheet = sheetRow(await stmt.sheet.get(student.id, date));
   const timer = await timerState(student.id, date);
@@ -1143,7 +1162,7 @@ async function buildDay(student, date, now = new Date()) {
     prayer,
     timer: { ...timer, total_study_hours: totalStudy },
     adhkar,
-    subjects: await subjectProgress(student, D.weekStartOf(date)),
+    subjects: SUBJECTS_ENABLED ? await subjectProgress(student, D.weekStartOf(date)) : [],
     review,
     sheet: sheet ? { ...sheet, manual_hours: sheet.manual_hours, timer_minutes: sheet.timer_minutes, study_hours: totalStudy } : null,
     theme: settings.theme || 'light',
@@ -1310,6 +1329,14 @@ router.delete('/review/:id', requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// المواد اتشالت من التطبيق (قرار المستخدم ١٥/١٢: التطبيق للمتابعة بس).
+// الجداول والصفوف موجودة ومش بتتمسح، والمسارات بترجع 404، والواجهة مخفية.
+const SUBJECTS_ENABLED = process.env.SUBJECTS_ENABLED === '1';
+router.use(['/admin/subjects', '/subjects'], (req, res, next) => {
+  if (SUBJECTS_ENABLED) return next();
+  return fail(res, 404, 'مش موجود.');
+});
+
 /* ------------------------------------------------- إدارة المواد (الكتالوج) */
 
 function canEditSubjects(u) {
@@ -1408,7 +1435,7 @@ router.get('/settings', requireAuth, async (req, res) => {
     city: s.city,
     theme: s.theme || 'light',
     default_location: DEFAULT_LOCATION,
-    subjects: await subjectsFor(ctxOf(req.user)),
+    subjects: SUBJECTS_ENABLED ? await subjectsFor(ctxOf(req.user)) : [],
   });
 });
 
