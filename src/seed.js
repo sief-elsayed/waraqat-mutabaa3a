@@ -221,12 +221,17 @@ async function seed({ force = false } = {}) {
     // رسايل تجريبية
     const insMsg = await db.prepare('INSERT INTO messages (from_id, to_id, body, pinned, created_at, read_at) VALUES (?,?,?,?,?,?)');
     const ago = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
-    await insMsg.run(leaderIds.g2a, students[0].id, 'بارك الله فيك يا يوسف على اجتهادك الأسبوع ده، كمّل كده.', 0, ago(30), ago(20));
+    // النداء باسم المستلم الحقيقي، مش اسم ثابت، عشان الرسالة تفضل صح لو ترتيب الطلبة اتغيّر
+    const first = (name) => String(name || '').trim().split(' ')[0];
+    const s0 = first(students[0].name);
+    const s1 = first(students[1].name);
+    const s3 = first(students[3].name);
+    await insMsg.run(leaderIds.g2a, students[0].id, `بارك الله فيك يا ${s0} على اجتهادك الأسبوع ده، كمّل كده.`, 0, ago(30), ago(20));
     await insMsg.run(students[2].id, leaderIds.g2a, 'أستاذ أحمد، أنا مسافر يوم الجمعة، ممكن أقدّم ورد الخميس؟', 0, ago(9), null);
-    await insMsg.run(supervisor, students[0].id, 'يا يوسف، لاحظت إن الورد ناقص الأسبوع ده. عايز أشوفك بكرة بعد العصر في المسجد.', 1, ago(3), null);
-    await insMsg.run(supervisor, students[3].id, 'يا زياد، ساعات المذاكرة عندك أقل من 6 ساعات أغلب الأيام. ابدأ النهارده بساعتين زيادة.', 1, ago(4), null);
+    await insMsg.run(supervisor, students[0].id, `يا ${s0}، لاحظت إن الورد ناقص الأسبوع ده. عايز أشوفك بكرة بعد العصر في المسجد.`, 1, ago(3), null);
+    await insMsg.run(supervisor, students[3].id, `يا ${s3}، ساعات المذاكرة عندك أقل من 6 ساعات أغلب الأيام. ابدأ النهارده بساعتين زيادة.`, 1, ago(4), null);
     await insMsg.run(leaderIds.g2a, supervisor, 'المشرف العام، زياد طارق عنده تقصير في المذاكرة الأسبوع ده، محتاج متابعة من حضرتك.', 0, ago(26), ago(25));
-    await insMsg.run(leaderIds.g3, students[1].id, 'حسن، أنت غايب عن الورد من 3 أيام. إيه اللي حصل؟', 0, ago(50), null);
+    await insMsg.run(leaderIds.g3, students[1].id, `${s1}، أنت غايب عن الورد من 3 أيام. إيه اللي حصل؟`, 0, ago(50), null);
 
     return { seeded: true, groups: GROUP_PLAN.length, users: 3 + GROUP_PLAN.length + students.length, subjects: subjectsAll.length };
   });
