@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS groups (
   id         {{PK}},
   name       TEXT NOT NULL,
   grade      TEXT,
+  system     TEXT,
+  section    TEXT,
   created_at TEXT
 );
 
@@ -40,6 +42,8 @@ CREATE TABLE IF NOT EXISTS users (
   role       TEXT NOT NULL CHECK (role IN ('student','leader','supervisor','admin')),
   group_id   {{BIGINT}} REFERENCES groups(id) ON DELETE SET NULL,
   stage      TEXT,
+  system     TEXT,
+  section    TEXT,
   phone      TEXT,
   active     INTEGER NOT NULL DEFAULT 1,
   created_at TEXT
@@ -95,7 +99,17 @@ CREATE TABLE IF NOT EXISTS subjects (
   kind                  TEXT NOT NULL CHECK (kind IN ('religious','worldly')),
   weekly_target_minutes INTEGER NOT NULL DEFAULT 0,
   sort                  INTEGER NOT NULL DEFAULT 0,
-  active                INTEGER NOT NULL DEFAULT 1
+  active                INTEGER NOT NULL DEFAULT 1,
+  system                TEXT NOT NULL DEFAULT 'all',
+  grade                 TEXT,
+  section               TEXT,
+  counts_total          INTEGER NOT NULL DEFAULT 1,
+  hidden                INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT
 );
 
 CREATE TABLE IF NOT EXISTS subject_logs (
@@ -507,6 +521,16 @@ async function bootstrap() {
   await addColumnIfMissing('groups', 'grade', 'grade TEXT');
   await addColumnIfMissing('sheets', 'manual_hours', 'manual_hours {{REAL}}'.replace('{{REAL}}', db.engine === 'postgres' ? 'DOUBLE PRECISION' : 'REAL'));
   await addColumnIfMissing('sheets', 'timer_minutes', 'timer_minutes INTEGER NOT NULL DEFAULT 0');
+  // موديل المواد الجديد: نظام + صف + شعبة + هل بتتحسب في المجموع
+  await addColumnIfMissing('groups', 'system', 'system TEXT');
+  await addColumnIfMissing('groups', 'section', 'section TEXT');
+  await addColumnIfMissing('users', 'system', 'system TEXT');
+  await addColumnIfMissing('users', 'section', 'section TEXT');
+  await addColumnIfMissing('subjects', 'system', "system TEXT NOT NULL DEFAULT 'all'");
+  await addColumnIfMissing('subjects', 'grade', 'grade TEXT');
+  await addColumnIfMissing('subjects', 'section', 'section TEXT');
+  await addColumnIfMissing('subjects', 'counts_total', 'counts_total INTEGER NOT NULL DEFAULT 1');
+  await addColumnIfMissing('subjects', 'hidden', 'hidden INTEGER NOT NULL DEFAULT 0');
 }
 
 module.exports = { db, bootstrap, ENGINE, SCHEMA_SQL, toPgSql, toPgSchema, toSqliteSchema };
