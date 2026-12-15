@@ -1,0 +1,15 @@
+{
+  "name": "waraqat-mutabaa3a",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Placeholder deploy check; replaced by the real app.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
