@@ -403,6 +403,23 @@ async function seed({ force = false } = {}) {
 
     }
 
+    // سجلات صلاة وأذكار للأيام اللي فاتت عشان تقرير الطالب الأسبوعي يبان فيه بيانات حقيقية
+    for (const st of students) {
+      for (let back = 13; back >= 1; back--) {
+        const day = D.addDays(today, -back);
+        const pt = prayerTimesUtc(day, 30.0444, 31.2357);
+        for (const pr of ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha']) {
+          if (rnd() < 0.78) await insPrayer.run(st.id, day, pr, rnd() < 0.5 ? 'mosque' : 'home');
+        }
+        for (const a of D.ADHKAR) {
+          if (rnd() < 0.12) continue;
+          const full = rnd() < 0.6;
+          const c = full ? a.target : Math.round(a.target * (0.3 + rnd() * 0.6));
+          await insAdhkar.run(st.id, day, a.key, Math.min(a.target, c), a.target);
+        }
+      }
+    }
+
     const byKey = DEMO_MODE
       ? {
           admin,
@@ -424,6 +441,7 @@ async function seed({ force = false } = {}) {
           student17: students[16].id,
         };
     for (const c of CODES) await insCode.run(c.code, byKey[c.who], c.max, admin);
+
 
     // رسايل تجريبية
     const insMsg = await db.prepare('INSERT INTO messages (from_id, to_id, body, pinned, created_at, read_at) VALUES (?,?,?,?,?,?)');

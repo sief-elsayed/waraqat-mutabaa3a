@@ -24,6 +24,7 @@ const S = {
   exams: { data: null },
   att: { data: null, timer: null },
   sub: { id: null, name: '' },
+  sr: { id: null, data: null, offset: 0 },
   home: null,
   demo: null,
   tick: null,
@@ -618,6 +619,12 @@ async function renderReport() {
         : '<span class="cmp-note">مقارنة أسبوع كامل بأسبوع كامل.</span>'}</div>
     </div>
     <div class="card tight">
+      ${d.totals ? `<div class="stat-row avg-row">
+        <div class="stat"><b>${num(d.totals.avg_commitment_pct)}%</b><small>متوسط الالتزام</small></div>
+        <div class="stat"><b>${num(d.totals.avg_shortfall_pct)}%</b><small>متوسط التقصير</small></div>
+        <div class="stat"><b>${num(d.totals.avg_total_hours)} س</b><small>متوسط الساعات</small></div>
+      </div>
+      <div class="hint">الالتزام = الساعات ÷ (٦ ساعات × ${num(d.elapsed_days)} ${d.elapsed_days === 1 ? 'يوم' : 'أيام'} عدّت من الأسبوع) · التقصير = الناقص عن نفس المتوقع</div>` : ''}
       <div class="rc-sort">
         <div class="field" style="margin:0"><label>ترتيب حسب</label>
           <select class="input" data-act="rc-sort">
@@ -625,6 +632,8 @@ async function renderReport() {
             <option value="total_hours" ${S.week.sort.key === 'total_hours' ? 'selected' : ''}>إجمالي الساعات</option>
             <option value="delta_points" ${S.week.sort.key === 'delta_points' ? 'selected' : ''}>الفرق عن الأسبوع اللي فات</option>
             <option value="group_rank" ${S.week.sort.key === 'group_rank' ? 'selected' : ''}>ترتيب المجموعة</option>
+            <option value="shortfall_pct" ${S.week.sort.key === 'shortfall_pct' ? 'selected' : ''}>الأقل التزامًا (التقصير)</option>
+            <option value="commitment_pct" ${S.week.sort.key === 'commitment_pct' ? 'selected' : ''}>نسبة الالتزام</option>
             <option value="name" ${S.week.sort.key === 'name' ? 'selected' : ''}>الاسم</option>
           </select>
         </div>
@@ -826,6 +835,7 @@ async function renderGroup() {
         </div>
         <div class="val">${num(s.week_points)}<small>نقاط الأسبوع</small></div>
         <div class="btn-row acts">
+          <button class="btn small outline" data-act="stu-report" data-student="${s.id}">تقرير</button>
           <button class="btn small outline" data-act="open-sheet" data-student="${s.id}">الورقة</button>
           <button class="btn small outline" data-act="open-msg" data-student="${s.id}">رسالة</button>
           ${S.me.role === 'admin' ? `<button class="btn small outline" data-act="stu-edit" data-student="${s.id}">تعديل</button>` : ''}
@@ -1362,6 +1372,7 @@ async function go(view) {
     else if (view === 'exams') await renderExams();
     else if (view === 'attempt') await renderAttempt();
     else if (view === 'subject') await renderSubjectDetail();
+    else if (view === 'student') await renderStudentReport();
     else if (view === 'settings') await renderSettings();
   } catch (e) {
     if (e.status === 401) return;
@@ -1483,6 +1494,12 @@ async function onClick(e) {
     }
     if (act === 'week-system') { S.week.system = el.value; return renderReport(); }
     if (act === 'stu-edit') { S.group.editing = Number(el.dataset.student); return renderGroup(); }
+    if (act === 'stu-report') { S.sr.id = Number(el.dataset.student); S.sr.offset = 0; return go('student'); }
+    if (act === 'sr-prev-student') { S.sr.id = Number(el.dataset.id); S.sr.offset = 0; return renderStudentReport(); }
+    if (act === 'sr-next-student') { S.sr.id = Number(el.dataset.id); S.sr.offset = 0; return renderStudentReport(); }
+    if (act === 'sr-week-prev') { S.sr.offset -= 1; return renderStudentReport(); }
+    if (act === 'sr-week-next') { if (S.sr.offset < 0) S.sr.offset += 1; return renderStudentReport(); }
+    if (act === 'sr-week-now') { S.sr.offset = 0; return renderStudentReport(); }
     if (act === 'stu-cancel') { S.group.editing = null; return renderGroup(); }
     if (act === 'stu-save') {
       const id = Number(el.dataset.student);
@@ -1724,6 +1741,94 @@ function onChange(e) {
 
 function onInput(e) {
   if (e.target.id === 'study' || e.target.id === 'sleep') updatePreview();
+}
+
+/* ------------------------------------------- تقرير الطالب الأسبوعي */
+
+function pctBand(p) {
+  return p >= 80 ? 'pass' : p >= 50 ? 'warn' : 'short';
+}
+
+function deltaText(v, unit) {
+  const n = Number(v) || 0;
+  if (!n) return 'زي الأسبوع اللي فات';
+  return `${n > 0 ? '▲' : '▼'} ${num(Math.abs(n))}${unit || ''}`;
+}
+
+async function renderStudentReport() {
+  loading();
+  const d = await api('/api/students/' + S.sr.id + '/weekly?week_offset=' + S.sr.offset);
+  S.sr.data = d;
+  const t = d.totals;
+  const c = d.compare;
+
+  const nav = `<div class="btn-row week-nav">
+      <button class="btn small outline" data-act="sr-week-prev">‹ الأسبوع اللي فات</button>
+      <button class="btn small outline" data-act="sr-week-next" ${S.sr.offset >= 0 ? 'disabled' : ''}>الأسبوع الجاي ›</button>
+      ${S.sr.offset ? '<button class="btn small outline" data-act="sr-week-now">الأسبوع الحالي</button>' : ''}
+    </div>`;
+
+  let body = `<div class="card">
+    ${secTitle(d.student.name, metaLine([d.student.group_name, d.week_label]))}
+    ${nav}
+    <div class="stat-row">
+      <div class="stat"><b>${num(t.hours)} س</b><small>ساعات الأسبوع</small></div>
+      <div class="stat"><b>${num(t.points)}</b><small>نقاط</small></div>
+      <div class="stat"><b><bdi>${t.rank ? `${num(t.rank)} من ${num(t.group_size)}` : '—'}</bdi></b><small>ترتيب المجموعة</small></div>
+      <div class="stat"><b>${num(t.streak)}</b><small>أيام متواصلة</small></div>
+    </div>
+    <div class="hint">${d.partial ? `مقارنة بنفس الأيام: ${num(d.elapsed_days)} أيام من الأسبوع ده مقابل نفسها من اللي فات.` : 'أسبوع كامل من السبت للجمعة.'}</div>
+  </div>`;
+
+  body += `<div class="card">
+    ${secTitle('النِسب', `المتوقع ${num(t.expected_hours)} ساعة`)}
+    <div class="pct-grid">
+      <div class="pct-box ${pctBand(t.commitment_pct)}">
+        <b>${num(t.commitment_pct)}%</b><small>نسبة الالتزام</small>
+      </div>
+      ${t.shortfall_pct > 0
+        ? `<div class="pct-box short"><b>${num(t.shortfall_pct)}%</b><small>نسبة التقصير · ${num(t.shortfall_hours)} ساعة</small></div>`
+        : `<div class="pct-box pass"><b>٠</b><small>مفيش تقصير</small></div>`}
+      <div class="pct-box neutral">
+        <b><bdi>${num(t.saved_days)} من ${num(d.elapsed_days)}</bdi></b><small>أيام مسجّلة</small>
+      </div>
+    </div>
+    <div class="defs">
+      <div>• ${esc(d.definitions.commitment)}</div>
+      <div>• ${esc(d.definitions.shortfall)}</div>
+      <div>• ${esc(d.definitions.progress)}</div>
+    </div>
+  </div>`;
+
+  body += `<div class="card">
+    ${secTitle('اليوم بيوم', 'ساعات · نقاط · صلاة · أذكار · نوم')}
+    ${d.days.map((day) => `<div class="day-row ${day.saved ? '' : 'missed'}">
+      <div class="day-name"><b>${esc(day.label)}</b><span>${esc(day.short)}</span></div>
+      <div class="day-h"><b>${num(day.hours)}</b><small>ساعة</small></div>
+      <div class="day-p"><b>${num(day.points)}</b><small>نقطة</small></div>
+      <div class="day-flags">
+        ${day.saved ? '<span class="tag ok">الورقة ✓</span>' : '<span class="tag off">مفيش ورقة</span>'}
+        <span class="tag"><bdi>الصلاة ${num(day.prayers)} من ٥</bdi></span>
+        <span class="tag"><bdi>الأذكار ${num(day.adhkar_done)} من ${num(day.adhkar_total)}</bdi></span>
+        <span class="tag">نوم ${day.sleep_hours == null ? '—' : num(day.sleep_hours) + ' س'}</span>
+      </div>
+    </div>`).join('')}
+  </div>`;
+
+  body += `<div class="card">
+    ${secTitle('مقارنة بنفس الأيام', `${num(c.same_days)} ${c.same_days === 1 ? 'يوم' : 'أيام'} من الأسبوع اللي فات`)}
+    <div class="cmp-row"><span>الساعات</span><b>${num(c.prev_hours)} ← ${num(t.hours)}</b><i class="${c.delta_hours >= 0 ? 'up' : 'down'}">${deltaText(c.delta_hours, ' س')}</i></div>
+    <div class="cmp-row"><span>النقاط</span><b>${num(c.prev_points)} ← ${num(t.points)}</b><i class="${c.delta_points >= 0 ? 'up' : 'down'}">${deltaText(c.delta_points)}</i></div>
+    <div class="cmp-row"><span>نسبة الالتزام</span><b>${num(c.prev_commitment_pct)}% ← ${num(t.commitment_pct)}%</b><i class="${c.delta_commitment >= 0 ? 'up' : 'down'}">${deltaText(c.delta_commitment, ' نقطة')}</i></div>
+  </div>`;
+
+  body += `<div class="btn-row stu-nav">
+    ${d.nav.prev_id ? `<button class="btn outline" data-act="sr-prev-student" data-id="${d.nav.prev_id}">‹ الطالب اللي فات</button>` : '<span></span>'}
+    ${d.nav.next_id ? `<button class="btn outline" data-act="sr-next-student" data-id="${d.nav.next_id}">الطالب اللي بعده ›</button>` : '<span></span>'}
+  </div>
+  <div class="hint" style="text-align:center">${num(d.nav.index + 1)} من ${num(d.nav.count)} في قايمتك</div>`;
+
+  shell(body);
 }
 
 /* -------------------------------------------------------------------- boot */

@@ -505,7 +505,15 @@ router.post('/sheet', requireAuth, async (req, res) => {
 
 /* ------------------------------------------------------------------- weekly */
 
-async function buildWeekly(user, weekOffset, groupFilter, gradeFilter, systemFilter) {
+function sortRows(rows, key) {
+  const byName = (a, b) => a.name.localeCompare(b.name, 'ar');
+  if (key === 'shortfall') return rows.sort((a, b) => b.shortfall_pct - a.shortfall_pct || byName(a, b));
+  if (key === 'commitment') return rows.sort((a, b) => a.commitment_pct - b.commitment_pct || byName(a, b));
+  if (key === 'hours') return rows.sort((a, b) => b.total_hours - a.total_hours || byName(a, b));
+  return rows.sort((a, b) => b.points - a.points || byName(a, b));
+}
+
+async function buildWeekly(user, weekOffset, groupFilter, gradeFilter, systemFilter, sortKey) {
   const today = D.todayStr();
   const baseStart = D.weekStartOf(today);
   const start = D.addDays(baseStart, weekOffset * 7);
@@ -517,6 +525,7 @@ async function buildWeekly(user, weekOffset, groupFilter, gradeFilter, systemFil
   const elapsedDays = isCurrentWeek ? ((D.parseDay(today).getUTCDay() + 1) % 7) + 1 : 7;
   const partial = isCurrentWeek && elapsedDays < 7;
 
+  const expected = expectedHoursFor(elapsedDays);
   let students = await visibleStudents(user, groupFilter, gradeFilter);
   if (systemFilter && systemFilter !== 'all') {
     students = students.filter((s) => ctxOf(s).system === systemFilter);
@@ -542,6 +551,9 @@ async function buildWeekly(user, weekOffset, groupFilter, gradeFilter, systemFil
       prev_total_hours: prev.total_hours,
       delta_points: cur.points - prev.points,
       delta_hours: Math.round((cur.total_hours - prev.total_hours) * 10) / 10,
+      expected_hours: expected,
+      ...percentPair(cur.total_hours, expected),
+      band: bandOf(percentPair(cur.total_hours, expected).commitment_pct),
       streak: await computeStreak(s.id, today),
     };
   }));
@@ -575,14 +587,19 @@ async function buildWeekly(user, weekOffset, groupFilter, gradeFilter, systemFil
     week_offset: weekOffset,
     days,
     groups,
-    rows: rows.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name, 'ar')),
+    rows: sortRows(rows, sortKey),
     totals: {
       students: rows.length,
       total_hours: Math.round(rows.reduce((a, r) => a + r.total_hours, 0) * 10) / 10,
       avg_hours: rows.length ? Math.round((rows.reduce((a, r) => a + r.avg_hours, 0) / rows.length) * 10) / 10 : 0,
       points: rows.reduce((a, r) => a + r.points, 0),
       delta_points: rows.reduce((a, r) => a + r.delta_points, 0),
+      expected_hours: expected,
+      avg_commitment_pct: rows.length ? Math.round(rows.reduce((a, r) => a + r.commitment_pct, 0) / rows.length) : 0,
+      avg_shortfall_pct: rows.length ? Math.round(rows.reduce((a, r) => a + r.shortfall_pct, 0) / rows.length) : 0,
+      avg_total_hours: rows.length ? Math.round((rows.reduce((a, r) => a + r.total_hours, 0) / rows.length) * 10) / 10 : 0,
     },
+    sort: sortKey || 'points',
     can_filter_group: user.role === 'supervisor' || user.role === 'admin',
     grade_filter: gradeFilter || 'all',
     system_filter: systemFilter || 'all',
@@ -601,7 +618,7 @@ router.get('/weekly', requireAuth, async (req, res) => {
   const group = req.query.group || 'all';
   const grade = req.query.grade || 'all';
   const system = req.query.system || 'all';
-  res.json(await buildWeekly(req.user, offset, group, grade, system));
+  res.json(await buildWeekly(req.user, offset, group, grade, system, req.query.sort));
 });
 
 router.get('/weekly.csv', requireAuth, async (req, res) => {
@@ -609,7 +626,7 @@ router.get('/weekly.csv', requireAuth, async (req, res) => {
   const group = req.query.group || 'all';
   const grade = req.query.grade || 'all';
   const system = req.query.system || 'all';
-  const data = await buildWeekly(req.user, offset, group, grade, system);
+  const data = await buildWeekly(req.user, offset, group, grade, system, req.query.sort);
 
   const esc = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
   const cmpLabel = data.partial ? ` (نفس ${data.elapsed_days} أيام)` : ' (أسبوع كامل)';
@@ -747,6 +764,154 @@ router.post('/messages/read', requireAuth, async (req, res) => {
   let updated = 0;
   for (const id of ids) updated += (await stmtRead.run(id, req.user.id)).changes;
   res.json({ ok: true, updated });
+});
+
+/* ------------------------------------------- تقرير الطالب الأسبوعي والنِسب */
+
+// النِسب بتتحسب على الأيام اللي عدّت بس، عشان يوم الثلاثاء مايبانش فشل ٦٠٪
+function expectedHoursFor(elapsedDays) {
+  return Math.round((D.TARGET_STUDY || 6) * elapsedDays * 10) / 10;
+}
+
+function percentPair(hours, expected) {
+  if (!expected) return { commitment_pct: 0, shortfall_pct: 0, shortfall_hours: 0 };
+  const done = Math.max(0, Math.min(hours, expected * 10));
+  const commitment = Math.round((done / expected) * 100);
+  const shortfallHours = Math.max(0, Math.round((expected - hours) * 10) / 10);
+  return {
+    commitment_pct: commitment, // ممكن يعدي ١٠٠ لو الطالب زوّد — بنعرضه زي ما هو
+    shortfall_hours: shortfallHours,
+    shortfall_pct: Math.round((shortfallHours / expected) * 100),
+  };
+}
+
+function bandOf(pct) {
+  if (pct >= 80) return 'pass';
+  if (pct >= 50) return 'warn';
+  return 'short';
+}
+
+async function studentWeekReport(student, weekOffset) {
+  const today = D.todayStr();
+  const baseStart = D.weekStartOf(today);
+  const start = D.addDays(baseStart, weekOffset * 7);
+  const days = D.weekDaysOf(start);
+  const isCurrent = start === baseStart;
+  const elapsed = isCurrent ? ((D.parseDay(today).getUTCDay() + 1) % 7) + 1 : 7;
+
+  const rows = await stmt.sheetsRange.all(student.id, days[0], days[6]);
+  const byDay = new Map(rows.map((r) => [r.day, r]));
+  const prayers = await db.prepare(
+    'SELECT day, COUNT(*) AS n FROM prayer_logs WHERE student_id = ? AND day BETWEEN ? AND ? GROUP BY day'
+  ).all(student.id, days[0], days[6]);
+  const prayerMap = new Map(prayers.map((p) => [p.day, p.n]));
+  const adhkar = await db.prepare(
+    'SELECT day, SUM(CASE WHEN count >= target AND target > 0 THEN 1 ELSE 0 END) AS done, COUNT(*) AS total FROM adhkar_logs WHERE student_id = ? AND day BETWEEN ? AND ? GROUP BY day'
+  ).all(student.id, days[0], days[6]);
+  const adhkarMap = new Map(adhkar.map((a) => [a.day, a]));
+
+  const dayRows = days.map((d) => {
+    const r = byDay.get(d);
+    const ad = adhkarMap.get(d);
+    return {
+      day: d,
+      label: D.weekdayOf(d),
+      short: D.shortDate(d),
+      hours: r ? Math.round(r.study_hours * 10) / 10 : 0,
+      points: r ? r.points : 0,
+      sleep_hours: r ? Math.round(r.sleep_hours * 10) / 10 : null,
+      completion: r ? r.completion : 0,
+      saved: !!r,
+      prayers: prayerMap.get(d) || 0,
+      adhkar_done: ad ? Number(ad.done) || 0 : 0,
+      adhkar_total: ad ? Number(ad.total) || 0 : 0,
+    };
+  });
+
+  const totalHours = Math.round(dayRows.reduce((a, d) => a + d.hours, 0) * 10) / 10;
+  const points = dayRows.reduce((a, d) => a + d.points, 0);
+  const expected = expectedHoursFor(elapsed);
+  const pcts = percentPair(totalHours, expected);
+
+  // مقارنة بنفس الأيام من الأسبوع اللي فات
+  const prev = await rangeTotals(student.id, D.addDays(start, -7), elapsed);
+  const prevExpected = expected;
+  const prevPcts = percentPair(prev.total_hours, prevExpected);
+
+  const rank = await groupRankOf(student, today);
+
+  return {
+    student: { id: student.id, name: student.name, group_name: student.group_name || null },
+    week_start: start,
+    week_end: days[6],
+    week_label: `${D.arabicDate(start, false)} — ${D.arabicDate(days[6], false)}`,
+    week_offset: weekOffset,
+    partial: isCurrent && elapsed < 7,
+    elapsed_days: elapsed,
+    days: dayRows,
+    totals: {
+      hours: totalHours,
+      points,
+      avg_hours: Math.round((totalHours / elapsed) * 10) / 10,
+      saved_days: dayRows.filter((d) => d.saved).length,
+      expected_hours: expected,
+      ...pcts,
+      band: bandOf(pcts.commitment_pct),
+      streak: await computeStreak(student.id, today),
+      rank: rank.rank,
+      group_size: rank.size,
+    },
+    compare: {
+      same_days: elapsed,
+      prev_hours: prev.total_hours,
+      prev_points: prev.points,
+      prev_commitment_pct: prevPcts.commitment_pct,
+      delta_hours: Math.round((totalHours - prev.total_hours) * 10) / 10,
+      delta_points: points - prev.points,
+      delta_commitment: pcts.commitment_pct - prevPcts.commitment_pct,
+    },
+    definitions: {
+      commitment: `نسبة الالتزام = الساعات اللي عملها ÷ (٦ ساعات × ${elapsed} ${elapsed === 1 ? 'يوم' : 'أيام'} عدّت من الأسبوع)`,
+      shortfall: 'نسبة التقصير = الساعات الناقصة عن نفس المتوقع ÷ المتوقع',
+      progress: 'نسبة إتمام الورقة = بنود اليوم اللي اتعلّمت من إجمالي بنود الورقة',
+    },
+  };
+}
+
+async function groupRankOf(student, today) {
+  const start = D.weekStartOf(today);
+  const mates = student.group_id ? await stmt.studentsOfGroup.all(student.group_id) : [student];
+  const scored = [];
+  for (const m of mates) {
+    const w = await weekTotals(m.id, start);
+    scored.push({ id: m.id, points: w.points, hours: w.total_hours });
+  }
+  scored.sort((a, b) => b.points - a.points || b.hours - a.hours);
+  const i = scored.findIndex((x) => x.id === student.id);
+  return { rank: i >= 0 ? i + 1 : null, size: scored.length };
+}
+
+router.get('/students/:id/weekly', requireAuth, async (req, res) => {
+  const student = await stmt.userById.get(Number(req.params.id));
+  if (!student || student.role !== 'student') return fail(res, 404, 'الطالب مش موجود.');
+  if (!canSeeStudent(req.user, student)) return fail(res, 403, 'مالكش صلاحية تشوف تقرير الطالب ده.');
+  const offset = Math.max(-52, Math.min(2, Number(req.query.week_offset) || 0));
+
+  // التنقل بين الطلاب بنفس ترتيب القايمة اللي جاي منها
+  const list = (await visibleStudents(req.user, 'all')).filter((s) => s.id !== student.id);
+  const idx = list.findIndex((s) => s.id === student.id);
+  const allIds = (await visibleStudents(req.user, 'all')).map((s) => s.id);
+  const pos = allIds.indexOf(student.id);
+
+  res.json({
+    ...(await studentWeekReport(student, offset)),
+    nav: {
+      index: pos,
+      count: allIds.length,
+      prev_id: pos > 0 ? allIds[pos - 1] : null,
+      next_id: pos >= 0 && pos < allIds.length - 1 ? allIds[pos + 1] : null,
+    },
+  });
 });
 
 /* -------------------------------------------------------------------- group */
