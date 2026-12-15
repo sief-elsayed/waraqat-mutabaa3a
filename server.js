@@ -1,25 +1,76 @@
-const http = require('http');
-const { Client } = require('pg');
+'use strict';
 
-const port = process.env.PORT || 3000;
+const path = require('path');
+const express = require('express');
+const cookieParser = require('cookie-parser');
 
-const server = http.createServer(async (req, res) => {
-  if (req.url === '/healthz') {
-    try {
-      const c = new Client({ connectionString: process.env.DATABASE_URL });
-      await c.connect();
-      const r = await c.query('select current_database() as db, now() as t');
-      await c.end();
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, db: r.rows[0].db, at: r.rows[0].t }));
-    } catch (e) {
-      res.writeHead(500, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: false, error: e.message }));
-    }
-    return;
+const { db, bootstrap, ENGINE } = require('./src/db');
+const { seed, ensureSubjects } = require('./src/seed');
+const { router } = require('./src/api');
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const app = express();
+
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '256kb' }));
+app.use(cookieParser());
+
+// فحص صحة حقيقي: بيلمس الداتابيز فعليًا
+app.get('/healthz', async (req, res) => {
+  try {
+    await db.health();
+    const row = await db.get('SELECT COUNT(*) AS n FROM users');
+    res.json({ ok: true, engine: ENGINE, users: Number(row ? row.n : 0) });
+  } catch (e) {
+    res.status(503).json({ ok: false, engine: ENGINE, error: 'database unreachable' });
   }
-  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-  res.end('placeholder\n');
 });
 
-server.listen(port, '0.0.0.0', () => console.log('listening on ' + port));
+app.use('/api', router);
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', extensions: ['html'] }));
+
+// أي مسار تاني بيرجع الواجهة (صفحة واحدة)
+app.use((req, res, next) => {
+  if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error('[error]', err && err.message);
+  if (res.headersSent) return;
+  res.status(500).json({ error: 'حصل خطأ في السيرفر، جرب تاني.' });
+});
+
+async function start() {
+  // إنشاء الجداول آمن على كل تشغيل (idempotent) — مطلوب على الاستضافات اللي بتصحى من النوم
+  await bootstrap();
+  await ensureSubjects();
+  if (process.env.SEED !== '0') {
+    const result = await seed();
+    if (result.seeded) console.log('[seed] demo data created');
+  }
+
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`ورقة المتابعة شغالة على http://${HOST}:${PORT} (db: ${ENGINE})`);
+  });
+
+  const shutdown = async () => {
+    server.close(async () => {
+      try {
+        await db.close();
+      } catch (_) {}
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+start().catch((e) => {
+  console.error('[boot] failed:', e && e.message);
+  process.exit(1);
+});

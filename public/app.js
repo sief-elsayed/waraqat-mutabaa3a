@@ -1,0 +1,1458 @@
+'use strict';
+
+/* ورقة المتابعة — واجهة الموبايل (HTML/CSS/JS عادي، من غير أي build step) */
+
+const appEl = document.getElementById('app');
+const toastEl = document.getElementById('toast');
+
+const S = {
+  me: null,
+  config: null,
+  today: null,
+  view: 'home',
+  sheet: { date: null, studentId: null },
+  week: { offset: 0, group: 'all', grade: 'all', sort: { key: 'points', dir: 'desc' } },
+  msg: { to: '', draft: '' },
+  group: { filter: 'all' },
+  codes: { data: null, newCode: null },
+  home: null,
+  tick: null,
+};
+
+/* --------------------------------------------------------------- utilities */
+
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function num(v) {
+  const x = Number(v) || 0;
+  return Number.isInteger(x) ? String(x) : x.toFixed(1).replace(/\.0$/, '');
+}
+function pct(part, whole) {
+  if (!whole) return 0;
+  return Math.max(0, Math.min(100, Math.round((part / whole) * 100)));
+}
+
+async function api(path, opts) {
+  opts = opts || {};
+  const init = { method: opts.method || (opts.body ? 'POST' : 'GET'), credentials: 'same-origin', headers: {} };
+  if (opts.body) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(path, init);
+  let data = null;
+  try {
+    data = await res.json();
+  } catch (_) {}
+  if (!res.ok) {
+    const err = new Error((data && data.error) || 'حصل خطأ، جرب تاني.');
+    err.status = res.status;
+    if (res.status === 401 && path !== '/api/login') {
+      S.me = null;
+      renderLogin();
+    }
+    throw err;
+  }
+  return data || {};
+}
+
+let toastTimer = null;
+function toast(msg, isErr) {
+  toastEl.textContent = msg;
+  toastEl.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.className = 'toast' + (isErr ? ' err' : '');
+  }, isErr ? 4200 : 2600);
+}
+
+function timeLabel(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const diff = (Date.now() - d.getTime()) / 60000;
+  if (diff < 1) return 'دلوقتي';
+  if (diff < 60) return `قبل ${Math.round(diff)} دقيقة`;
+  if (diff < 60 * 24) return `قبل ${Math.round(diff / 60)} ساعة`;
+  if (diff < 60 * 24 * 2) return 'امبارح';
+  return new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: (S.config && S.config.timezone) || 'Africa/Cairo', day: 'numeric', month: 'short' }).format(d);
+}
+
+const FLAME = '<svg class="ico-flame" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#E8590C" d="M13.6 2c.4 2.7-.7 4.2-1.8 5.4-1.2 1.3-2.6 2.7-2.6 5 0 1-.6 1.9-1.5 1.9-.9 0-1.6-1-1.6-2.1 0-1.7.9-2.7 1.7-3.8-2 1.5-3.2 3.6-3.2 5.9C4.6 18 8 21.4 12 21.4S19.4 18 19.4 14.3c0-4.8-3.6-6.9-5.8-12.3z"/></svg>';
+
+function studentsCount(n) {
+  if (n === 1) return 'طالب واحد';
+  if (n === 2) return 'طالبان';
+  if (n <= 10) return `${n} طلاب`;
+  return `${n} طالبًا`;
+}
+
+function metaLine(parts, sep) {
+  return parts.filter((x) => x != null && String(x).trim() !== '').join(sep || ' · ');
+}
+
+function secTitle(title, sub) {
+  return `<div class="sec-title"><span class="bar"></span><h2>${esc(title)}</h2>${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</div>`;
+}
+
+function personOption(p) {
+  const bits = [p.role_label];
+  if (p.group_name) bits.push(p.group_name);
+  return `<option value="${p.id}">${esc(p.name)} — ${esc(bits.join(' · '))}</option>`;
+}
+
+/* ------------------------------------------------------------------- login */
+
+function renderLogin() {
+  document.body.className = 'view-login';
+  appEl.innerHTML = `
+    <div class="login-wrap">
+      <img class="login-logo" src="/logo.svg" alt="">
+      <div class="card login-card">
+        <h2>ادخل بالكود الخاص بك</h2>
+        <form id="login-form" autocomplete="off">
+          <input id="code" class="input" name="code" placeholder="الكود" autocapitalize="characters" spellcheck="false" inputmode="text">
+          <button class="btn" type="submit" id="login-btn">دخول</button>
+        </form>
+        <div class="err" id="login-err"></div>
+      </div>
+      <div class="login-foot">الكود بتاعك بتاخده من قائد مجموعتك أو من المشرف العام. لو نسيت الكود كلّم المشرف.</div>
+    </div>`;
+  const form = document.getElementById('login-form');
+  const input = document.getElementById('code');
+  const err = document.getElementById('login-err');
+  const btn = document.getElementById('login-btn');
+  input.focus();
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = input.value.trim();
+    if (!code) {
+      err.textContent = 'اكتب الكود الأول.';
+      return;
+    }
+    btn.disabled = true;
+    err.textContent = '';
+    try {
+      const r = await api('/api/login', { body: { code } });
+      S.me = r.user;
+      const me = await api('/api/me');
+      S.config = me.config;
+      S.today = me.config.today;
+      await go('home');
+    } catch (ex) {
+      err.textContent = ex.message;
+      input.select();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+/* ------------------------------------------------------------------- shell */
+
+function headerHtml() {
+  const u = S.me;
+  const gradeAddsInfo = u.stage && !(u.group_name || '').includes(u.stage);
+  const meta = metaLine([u.role_label, u.group_name, gradeAddsInfo ? u.stage : null]);
+  const dateLabel = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
+    timeZone: (S.config && S.config.timezone) || 'Africa/Cairo',
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+  }).format(new Date());
+  return `
+    <header class="topbar">
+      <img class="logo" src="/logo.svg" alt="">
+      <div class="who">
+        <h1><span class="hello">أهلاً </span>${esc(u.name)}</h1>
+        <div class="role">${esc(meta)}</div>
+        <div class="date">${esc(dateLabel)}</div>
+      </div>
+      <button class="btn-ghost" data-act="logout">خروج</button>
+      <button class="icon-btn" data-act="go" data-view="settings" title="إعدادات">${ICON_GEAR}</button>
+    </header>`;
+}
+
+function tabsHtml() {
+  const tabs = [
+    ['home', 'الرئيسية'],
+    ['sheet', 'ورقة المتابعة'],
+    ['messages', 'الرسائل'],
+  ];
+  const pills = [['report', 'التقرير']];
+  if (S.me.role !== 'student') pills.push(['group', 'المجموعة']);
+  if (S.me.role !== 'student') pills.push(['codes', 'الأكواد']);
+  return `
+    <nav class="tabs">
+      ${tabs.map(([v, l]) => `<button class="tab ${S.view === v ? 'active' : ''}" data-act="go" data-view="${v}">${l}</button>`).join('')}
+    </nav>
+    <div class="pills">
+      ${pills.map(([v, l]) => `<button class="pill ${S.view === v ? 'active' : ''}" data-act="go" data-view="${v}">${l}</button>`).join('')}
+    </div>`;
+}
+
+function shell(body) {
+  document.body.className = 'view-' + S.view;
+  appEl.innerHTML = headerHtml() + tabsHtml() + `<div id="view">${body}</div>`;
+}
+
+function loading() {
+  shell('<div class="spinner">لحظة…</div>');
+}
+
+/* -------------------------------------------------------------------- home */
+
+async function renderHome() {
+  loading();
+  const d = await api('/api/home');
+  S.today = d.today;
+  S.home = d;
+  const u = S.me;
+  let body = '';
+
+  const pinned = d.unread.filter((m) => m.pinned);
+  if (pinned.length) {
+    body += pinned
+      .map(
+        (m) => `
+      <div class="banner">
+        <div class="b-head"><span class="bar"></span>رسالة من ${esc(m.from_role_label)} — ${esc(m.from_name)}</div>
+        <div class="b-body">${esc(m.body)}</div>
+        <div class="btn-row end" style="margin-top:10px">
+          <button class="btn small outline" data-act="read-msg" data-id="${m.id}">تم القراءة</button>
+        </div>
+      </div>`
+      )
+      .join('');
+  }
+  if (!pinned.length && d.unread.length) {
+    body += `<div class="card tight"><div class="person-row"><div class="nm"><b>عندك ${d.unread.length} رسالة جديدة</b><span>افتح صفحة الرسائل عشان تشوفها</span></div><button class="btn small" data-act="go" data-view="messages">الرسائل</button></div></div>`;
+  }
+
+  if (u.role === 'student') {
+    const s = d.student;
+    const study = s.today_study;
+    body += daySections(s.day);
+    body += `
+      <div class="stats">
+        <div class="stat"><div class="num">${num(s.week_points)}</div><div class="cap">نقاط الأسبوع</div></div>
+        <div class="stat"><div class="num">${num(s.streak)} ${FLAME}</div><div class="cap">أيام متواصلة</div></div>
+        <div class="stat"><div class="num">${num(s.today_completion)}%</div><div class="cap">اكتمال ورقة اليوم</div></div>
+        <div class="stat ${study < (S.config.targetStudy || 6) ? 'warn' : ''}"><div class="num">${num(study)}<small>/${num(S.config.targetStudy || 6)}</small></div><div class="cap">ساعات المذاكرة اليوم</div></div>
+      </div>
+      <div class="progress-wrap"><div class="progress-track"><div class="progress-fill" style="width:${pct(s.today_completion, 100)}%"></div></div></div>
+      ${!s.today_saved ? `<div class="card tight"><div class="person-row"><div class="nm"><b class="warn-text">لسه ما سجلتش ورقة النهارده</b><span>دقيقة واحدة وتخلص</span></div><button class="btn small" data-act="go" data-view="sheet">افتح الورقة</button></div></div>` : ''}
+      <div class="card">
+        ${secTitle('ترتيب مجموعتي', s.rank ? `أنت ${s.rank} من ${s.group_size}` : '')}
+        ${s.rank_list.map((r) => `
+          <div class="rank-row ${r.is_me ? 'me' : ''}">
+            <div class="pos">${r.rank}</div>
+            <div class="nm">${esc(r.name)}</div>
+            <div class="pts">${num(r.points)} نقطة</div>
+          </div>`).join('')}
+        ${s.rank_list.length ? '' : '<div class="empty">مفيش بيانات لسه</div>'}
+      </div>`;
+  } else {
+    const t = d.team;
+    body += `
+      <div class="stats">
+        <div class="stat"><div class="num">${num(t.total_students)}</div><div class="cap">عدد الطلاب</div></div>
+        <div class="stat"><div class="num">${num(t.saved_today)}<small>/${num(t.total_students)}</small></div><div class="cap">سجلوا ورقة النهارده</div></div>
+        <div class="stat ${t.short_today ? 'warn' : ''}"><div class="num">${num(t.short_today)}</div><div class="cap">تقصير في المذاكرة</div></div>
+        <div class="stat"><div class="num">${num(t.avg_week_points)}</div><div class="cap">متوسط نقاط الأسبوع</div></div>
+      </div>`;
+
+    if (t.groups.length > 1) {
+      body += `<div class="card">${secTitle('المجموعات')}
+        ${t.groups.map((g) => `
+          <div class="person-row">
+            <div class="nm"><b>${esc(g.name)}</b><span>${esc(metaLine([!(g.name || '').includes(g.grade) ? g.grade : null, 'قائدها: ' + g.leader_name, studentsCount(g.students)]))}</span></div>
+            <div class="val">${num(g.avg_points)}<small>متوسط النقاط</small></div>
+          </div>`).join('')}
+      </div>`;
+    }
+
+    body += `<div class="card">${secTitle('الطلاب', 'الأسبوع الحالي')}
+      ${t.students.slice(0, 15).map((s) => `
+        <div class="person-row">
+          <div class="nm"><b>${esc(s.name)}</b><span>${esc(s.group_name || '')}${s.saved_today ? ` · مذاكرة النهارده ${num(s.today_study)} س` : ' · ما سجلش النهارده'}</span></div>
+          <div class="val">${num(s.week_points)}<small>نقطة/أسبوع</small></div>
+          <button class="btn small outline" data-act="open-sheet" data-student="${s.id}">الورقة</button>
+        </div>`).join('')}
+      ${t.students.length ? '' : '<div class="empty">مفيش طلاب لسه</div>'}
+      ${t.students.length > 15 ? `<div class="btn-row end" style="margin-top:8px"><button class="btn small outline" data-act="go" data-view="group">شوف الكل</button></div>` : ''}
+    </div>`;
+  }
+
+  shell(body);
+  startTicker();
+}
+
+/* ------------------------------------------------------------------- sheet */
+
+async function renderSheet() {
+  loading();
+  const qs = new URLSearchParams();
+  if (S.sheet.date) qs.set('date', S.sheet.date);
+  if (S.me.role !== 'student' && S.sheet.studentId) qs.set('student_id', String(S.sheet.studentId));
+  const d = await api('/api/sheet?' + qs.toString());
+  S.today = d.today;
+  S.sheet.date = d.date;
+  S.sheet.studentId = S.me.role === 'student' ? null : d.student.id;
+
+  const sheet = d.sheet || { items: [], study_hours: '', sleep_hours: '' };
+  const checked = new Set(sheet.items || []);
+  const isToday = d.date === d.today;
+  const isYesterday = d.date === new Intl.DateTimeFormat('en-CA', { timeZone: S.config.timezone }).format(new Date(Date.now() - 86400000));
+
+  let body = `
+    <div class="card">
+      ${secTitle('ورقة المتابعة', d.student.name)}
+      <div class="field"><label>اليوم</label>
+        <select class="input" data-act="sheet-day">
+          <option value="${d.today}" ${isToday ? 'selected' : ''}>النهارده — ${esc(d.date_label)}</option>
+          <option value="__yesterday" ${isYesterday ? 'selected' : ''}>امبارح</option>
+          <option value="__pick" ${!isToday && !isYesterday ? 'selected' : ''}>تاريخ تاني…</option>
+        </select>
+      </div>
+      <div class="field" id="date-pick-wrap" style="${!isToday && !isYesterday ? '' : 'display:none'}">
+        <label>اختار التاريخ</label>
+        <input type="date" class="input" id="date-pick" value="${d.date}" max="${d.today}">
+      </div>`;
+
+  if (S.me.role !== 'student' && d.students.length) {
+    body += `<div class="field"><label>الطالب</label>
+      <select class="input" data-act="sheet-student">
+        ${d.students.map((s) => `<option value="${s.id}" ${s.id === d.student.id ? 'selected' : ''}>${esc(s.name)}${s.group_name ? ' — ' + esc(s.group_name) : ''}</option>`).join('')}
+      </select></div>`;
+  }
+  body += `</div>`;
+
+  for (const sec of S.config.sections) {
+    body += `<div class="card">${secTitle(sec.title, `${sec.weight} نقطة للبند`)}
+      <div class="checks">
+        ${sec.items.map((it) => `
+          <label class="chk">
+            <input type="checkbox" data-key="${it.key}" ${checked.has(it.key) ? 'checked' : ''}>
+            <span>${esc(it.label)}</span>
+          </label>`).join('')}
+      </div></div>`;
+  }
+
+  body += `
+    <div class="card">
+      ${secTitle('المذاكرة والنوم')}
+      <div class="field">
+        <label>ساعات المذاكرة المكتوبة (المطلوب ${num(S.config.targetStudy)} على الأقل)</label>
+        <input type="number" class="input" id="study" min="0" max="24" step="0.5" value="${sheet.manual_hours == null ? '' : num(sheet.manual_hours)}" inputmode="decimal">
+      </div>
+      ${sheet.timer_minutes ? `<div class="hint">+ ${fmtMin(sheet.timer_minutes)} من مؤقّت المذاكرة = <b>${num(sheet.study_hours)} ساعة</b> إجمالي النهارده</div>` : ''}
+      <div class="field">
+        <label>ساعات النوم</label>
+        <input type="number" class="input" id="sleep" min="0" max="24" step="0.5" value="${sheet.sleep_hours === '' ? '' : num(sheet.sleep_hours)}" inputmode="decimal">
+      </div>
+      <div class="hint" id="short-hint"></div>
+    </div>
+
+    <div class="save-bar">
+      <div class="pts">النقاط المتوقعة: <b id="preview-pts">0</b></div>
+      <button class="btn" data-act="save-sheet">حفظ</button>
+    </div>`;
+
+  shell(body);
+  updatePreview();
+  const pick = document.getElementById('date-pick');
+  if (pick) {
+    pick.addEventListener('change', () => {
+      if (!pick.value) return;
+      S.sheet.date = pick.value;
+      renderSheet();
+    });
+  }
+}
+
+function sheetFormValues() {
+  const items = [...document.querySelectorAll('input[data-key]:checked')].map((el) => el.dataset.key);
+  const study = Number(document.getElementById('study').value) || 0;
+  const sleep = Number(document.getElementById('sleep').value) || 0;
+  return { items, study, sleep };
+}
+
+function previewPoints(items, study, sleep) {
+  const cfg = S.config;
+  const set = new Set(items);
+  let pts = 0;
+  for (const sec of cfg.sections) for (const it of sec.items) if (set.has(it.key)) pts += sec.weight;
+  const target = cfg.targetStudy || 6;
+  pts += Math.min(20, Math.round((Math.min(study, target) / target) * 20));
+  pts += sleep >= 7 ? 10 : sleep >= 5 ? 5 : 0;
+  return pts;
+}
+
+function updatePreview() {
+  if (!document.getElementById('preview-pts')) return;
+  const v = sheetFormValues();
+  document.getElementById('preview-pts').textContent = num(previewPoints(v.items, v.study, v.sleep));
+  const total = S.config.totalItems || 24;
+  const hint = document.getElementById('short-hint');
+  if (hint) {
+    const short = v.study < (S.config.targetStudy || 6);
+    hint.innerHTML = short
+      ? `<span class="warn-text">المذاكرة أقل من ${num(S.config.targetStudy)} ساعات — اليوم بيتحسب تقصير.</span> (${v.items.length}/${total} بند معلّم)`
+      : `تمام، ساعات المذاكرة كافية. (${v.items.length}/${total} بند معلّم)`;
+  }
+}
+
+async function saveSheet(btn) {
+  const v = sheetFormValues();
+  btn.disabled = true;
+  try {
+    const r = await api('/api/sheet', {
+      body: {
+        date: S.sheet.date || S.today,
+        student_id: S.sheet.studentId || undefined,
+        items: v.items,
+        study_hours: v.study,
+        sleep_hours: v.sleep,
+      },
+    });
+    toast(`تم الحفظ ✓ ${num(r.sheet.points)} نقطة`);
+    if (S.sheet.date === S.today && S.me.role === 'student') {
+      setTimeout(() => go('home'), 700);
+    }
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------------------------------------------------------- messages */
+
+async function renderMessages() {
+  loading();
+  const d = await api('/api/messages');
+  const unread = d.inbox.filter((m) => !m.read_at);
+
+  const people = d.people;
+  if (!S.msg.to && people.length) S.msg.to = String(people[0].id);
+  if (S.msg.to && !people.some((p) => String(p.id) === String(S.msg.to))) S.msg.to = people.length ? String(people[0].id) : '';
+
+  let body = '';
+  if (people.length) {
+    body += `<div class="card">
+      ${secTitle('رسالة جديدة')}
+      <div class="field"><label>المستلم</label>
+        <select class="input" data-act="msg-to">
+          ${people.map((p) => `<option value="${p.id}" ${String(p.id) === String(S.msg.to) ? 'selected' : ''}>${esc(p.name)} — ${esc(metaLine([p.role_label, p.group_name]))}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field"><label>نص الرسالة</label>
+        <textarea class="input" id="msg-body" placeholder="اكتب رسالتك">${esc(S.msg.draft || '')}</textarea>
+      </div>
+      <div class="btn-row end"><button class="btn" data-act="send-msg">إرسال</button></div>
+    </div>`;
+  } else {
+    body += `<div class="card"><div class="empty">مفيش حد متاح تبعتله من حسابك.</div></div>`;
+  }
+
+  body += `<div class="card">${secTitle('الرسائل الواردة', unread.length ? `${unread.length} جديدة` : '')}
+    ${d.inbox.length ? d.inbox.map((m) => `
+      <div class="msg ${m.read_at ? '' : 'unread'} ${m.pinned ? 'pinned' : ''}">
+        <div class="head">
+          ${m.read_at ? '' : '<span class="dot"></span>'}
+          <span class="from">${esc(m.from_name)}</span>
+          <span class="tag">${esc(m.from_role_label)}</span>
+          <span class="time">${esc(timeLabel(m.created_at))}</span>
+        </div>
+        <div class="body">${esc(m.body)}</div>
+      </div>`).join('') : '<div class="empty">لا توجد رسائل</div>'}
+  </div>`;
+
+  body += `<div class="card">${secTitle('المرسلة')}
+    ${d.sent.length ? d.sent.map((m) => `
+      <div class="msg">
+        <div class="head">
+          <span class="from">إلى ${esc(m.to_name)}</span>
+          <span class="tag">${esc(m.to_role_label)}</span>
+          <span class="time">${esc(timeLabel(m.created_at))}${m.read_at ? ' · اتقرأت' : ''}</span>
+        </div>
+        <div class="body">${esc(m.body)}</div>
+      </div>`).join('') : '<div class="empty">لا توجد رسائل مرسلة</div>'}
+  </div>`;
+
+  shell(body);
+  S.msg.draft = '';
+
+  if (unread.length) {
+    api('/api/messages/read', { body: { ids: unread.map((m) => m.id) } }).catch(() => {});
+  }
+}
+
+async function sendMessage(btn) {
+  const body = (document.getElementById('msg-body').value || '').trim();
+  if (!body) {
+    toast('اكتب نص الرسالة الأول.', true);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const r = await api('/api/messages', { body: { to_id: Number(S.msg.to), body } });
+    toast(r.pinned ? 'اتبعتت ✓ وهتظهر للطالب أول ما يفتح التطبيق' : 'اتبعتت ✓');
+    document.getElementById('msg-body').value = '';
+    renderMessages();
+  } catch (e) {
+    toast(e.message, true);
+    btn.disabled = false;
+  }
+}
+
+/* ------------------------------------------------------------------ report */
+
+const SORT_LABELS = {
+  name: 'الطالب',
+  total_hours: 'إجمالي الساعات',
+  avg_hours: 'المتوسط',
+  points: 'النقاط',
+  delta_points: 'الفرق',
+  group_rank: 'الترتيب',
+};
+
+async function renderReport() {
+  loading();
+  const qs = new URLSearchParams({ week_offset: String(S.week.offset), group: S.week.group, grade: S.week.grade });
+  const d = await api('/api/weekly?' + qs.toString());
+  S.week.data = d;
+
+  const showGroup = d.can_filter_group || d.groups.length > 1;
+  let body = `
+    <div class="card">
+      ${secTitle('التقرير الأسبوعي', d.week_label)}
+      <div class="btn-row" style="margin-bottom:10px">
+        <button class="btn small outline" data-act="week-prev">‹ الأسبوع اللي فات</button>
+        <button class="btn small outline" data-act="week-next" ${d.week_offset >= 0 ? 'disabled' : ''}>الأسبوع الجاي ›</button>
+        <button class="btn small outline" data-act="week-now">الأسبوع الحالي</button>
+      </div>`;
+  if (d.can_filter_group && d.grades && d.grades.length) {
+    body += `<div class="form-grid">
+      <div class="field"><label>الصف</label>
+        <select class="input" data-act="week-grade">
+          <option value="all" ${S.week.grade === 'all' ? 'selected' : ''}>كل الصفوف</option>
+          ${d.grades.map((g) => `<option value="${esc(g.grade)}" ${S.week.grade === g.grade ? 'selected' : ''}>${esc(g.grade)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field"><label>المجموعة</label>
+        <select class="input" data-act="week-group">
+          <option value="all" ${S.week.group === 'all' ? 'selected' : ''}>كل المجموعات</option>
+          ${d.groups.map((g) => `<option value="${g.id}" ${String(g.id) === String(S.week.group) ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
+        </select>
+      </div>
+    </div>`;
+  } else if (d.can_filter_group && d.groups.length) {
+    body += `<div class="field"><label>المجموعة</label>
+      <select class="input" data-act="week-group">
+        <option value="all" ${S.week.group === 'all' ? 'selected' : ''}>كل المجموعات</option>
+        ${d.groups.map((g) => `<option value="${g.id}" ${String(g.id) === String(S.week.group) ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
+      </select></div>`;
+  }
+  body += `<div class="btn-row end">
+      <a class="btn small outline" href="/api/weekly.csv?week_offset=${d.week_offset}&group=${encodeURIComponent(S.week.group)}&grade=${encodeURIComponent(S.week.grade)}" download>⬇ تحميل CSV</a>
+    </div>
+    <div class="hint">الأسبوع من السبت للجمعة · اضغط على عنوان العمود للترتيب<br>
+      ${d.partial
+        ? `<span class="cmp-note">مقارنة بنفس الأيام: ${num(d.elapsed_days)} أيام من الأسبوع ده مقابل نفس ${num(d.elapsed_days)} أيام من الأسبوع اللي فات.</span>`
+        : '<span class="cmp-note">مقارنة أسبوع كامل بأسبوع كامل.</span>'}</div>
+    </div>
+    <div class="card tight">
+      <div class="rc-sort">
+        <div class="field" style="margin:0"><label>ترتيب حسب</label>
+          <select class="input" data-act="rc-sort">
+            <option value="points" ${S.week.sort.key === 'points' ? 'selected' : ''}>النقاط</option>
+            <option value="total_hours" ${S.week.sort.key === 'total_hours' ? 'selected' : ''}>إجمالي الساعات</option>
+            <option value="delta_points" ${S.week.sort.key === 'delta_points' ? 'selected' : ''}>الفرق عن الأسبوع اللي فات</option>
+            <option value="group_rank" ${S.week.sort.key === 'group_rank' ? 'selected' : ''}>ترتيب المجموعة</option>
+            <option value="name" ${S.week.sort.key === 'name' ? 'selected' : ''}>الاسم</option>
+          </select>
+        </div>
+      </div>
+      <div class="report-cards" id="rep-cards"></div>
+      <div class="table-wrap"><table class="rep" id="rep-table"></table></div>
+      <div class="scroll-hint">اسحب الجدول يمين وشمال تشوف باقي أيام الأسبوع</div>
+    </div>`;
+
+  shell(body);
+  fillReportTable();
+}
+
+function sortedRows() {
+  const d = S.week.data;
+  if (!d) return [];
+  const rows = d.rows.slice();
+  const { key, dir } = S.week.sort;
+  const sign = dir === 'asc' ? 1 : -1;
+  rows.sort((a, b) => {
+    let av, bv;
+    if (key.startsWith('d')) {
+      const i = Number(key.slice(1));
+      av = a.hours[i];
+      bv = b.hours[i];
+    } else if (key === 'name') {
+      return sign * a.name.localeCompare(b.name, 'ar');
+    } else {
+      av = a[key];
+      bv = b[key];
+    }
+    if (av === bv) return a.name.localeCompare(b.name, 'ar');
+    return sign * ((av > bv) - (av < bv));
+  });
+  return rows;
+}
+
+function fillReportTable() {
+  const d = S.week.data;
+  const table = document.getElementById('rep-table');
+  if (!d || !table) return;
+  const showGroup = d.can_filter_group || d.groups.length > 1;
+  const { key, dir } = S.week.sort;
+  const target = S.config.targetStudy || 6;
+  const rows = sortedRows();
+
+  const th = (k, label, extra) =>
+    `<th class="sortable ${key === k ? 'active' : ''} ${extra || ''}" data-act="sort" data-key="${k}">${label}${
+      key === k ? `<span class="arrow">${dir === 'asc' ? '▲' : '▼'}</span>` : ''
+    }</th>`;
+
+  let html = `<thead><tr>
+    <th style="width:34px">#</th>
+    ${th('name', 'الطالب', 'name')}
+    ${showGroup ? '<th>المجموعة</th>' : ''}
+    ${d.days.map((day, i) => th('d' + i, `${day.label}<br><span style="font-weight:600;opacity:.7">${day.short}</span>`)).join('')}
+    ${th('total_hours', 'الإجمالي')}
+    ${th('avg_hours', 'المتوسط')}
+    ${th('points', 'النقاط')}
+    ${th('delta_points', d.partial ? `فرق النقاط<br><span style="font-weight:600;opacity:.7">نفس ${num(d.elapsed_days)} أيام</span>` : 'فرق النقاط')}
+    ${th('group_rank', 'ترتيب المجموعة')}
+  </tr></thead><tbody>`;
+
+  if (!rows.length) {
+    html += `<tr><td colspan="14" class="empty">مفيش بيانات في الأسبوع ده</td></tr>`;
+  }
+  rows.forEach((r, i) => {
+    const days = r.hours
+      .map((h) => {
+        if (!h) return '<td class="h0">·</td>';
+        return `<td class="${h < target ? 'low' : ''}">${num(h)}</td>`;
+      })
+      .join('');
+    const delta =
+      r.delta_points > 0
+        ? `<span class="delta up">▲ ${num(r.delta_points)}</span>`
+        : r.delta_points < 0
+        ? `<span class="delta down">▼ ${num(Math.abs(r.delta_points))}</span>`
+        : '<span class="delta flat">—</span>';
+    const hoursDelta = r.delta_hours ? `<div style="font-size:10px;color:#8b9484">${r.delta_hours > 0 ? '+' : ''}${num(r.delta_hours)} س</div>` : '';
+    html += `<tr>
+      <td>${i + 1}</td>
+      <td class="name">${esc(r.name)}</td>
+      ${showGroup ? `<td>${esc(r.group_name || '')}</td>` : ''}
+      ${days}
+      <td><b>${num(r.total_hours)}</b></td>
+      <td>${num(r.avg_hours)}</td>
+      <td class="pts">${num(r.points)}</td>
+      <td>${delta}${hoursDelta}</td>
+      <td><span class="rankbadge ${r.group_rank === 1 ? 'top' : ''}">${r.group_rank}</span></td>
+    </tr>`;
+  });
+  html += `</tbody><tfoot><tr>
+    <td></td><td class="name">الإجمالي</td>${showGroup ? '<td></td>' : ''}
+    <td colspan="${d.days.length}">${num(d.totals.students)} طالب</td>
+    <td>${num(d.totals.total_hours)}</td>
+    <td>${num(d.totals.avg_hours)}</td>
+    <td>${num(d.totals.points)}</td>
+    <td>${d.totals.delta_points > 0 ? '▲ ' + num(d.totals.delta_points) : d.totals.delta_points < 0 ? '▼ ' + num(Math.abs(d.totals.delta_points)) : '—'}</td>
+    <td></td>
+  </tr></tfoot>`;
+  table.innerHTML = html;
+  fillReportCards(rows);
+}
+
+function fillReportCards(rows) {
+  const box = document.getElementById('rep-cards');
+  const d = S.week.data;
+  if (!box || !d) return;
+  const showGroup = d.can_filter_group || d.groups.length > 1;
+  const target = S.config.targetStudy || 6;
+
+  if (!rows.length) {
+    box.innerHTML = '<div class="empty">مفيش بيانات في الأسبوع ده</div>';
+    return;
+  }
+
+  box.innerHTML = rows
+    .map((r) => {
+      const delta =
+        r.delta_points > 0
+          ? `<b class="delta up">▲ ${num(r.delta_points)}</b>`
+          : r.delta_points < 0
+          ? `<b class="delta down">▼ ${num(Math.abs(r.delta_points))}</b>`
+          : '<b class="delta flat">—</b>';
+      const hoursDelta =
+        r.delta_hours > 0
+          ? `<b class="delta up">+${num(r.delta_hours)} س</b>`
+          : r.delta_hours < 0
+          ? `<b class="delta down">${num(Math.abs(r.delta_hours))} س ▼</b>`
+          : '<b class="delta flat">—</b>';
+      const days = r.hours
+        .map(
+          (h, i) => `<span class="rc-day ${!h ? 'zero' : h < target ? 'low' : ''}">
+            <i>${esc(d.days[i].label.replace(/^ال/, '').slice(0, 3))}</i><b>${h ? num(h) : '·'}</b>
+          </span>`
+        )
+        .join('');
+      return `<div class="rc">
+        <div class="rc-top">
+          <span class="rankbadge ${r.group_rank === 1 ? 'top' : ''}" title="ترتيب المجموعة">${r.group_rank}</span>
+          <b class="rc-name">${esc(r.name)}</b>
+          <span class="rc-delta"><i>فرق النقاط</i>${delta}</span>
+        </div>
+        ${showGroup ? `<div class="rc-sub">${esc(metaLine([r.group_name, r.grade]))}</div>` : ''}
+        <div class="rc-mid">
+          <span><i>إجمالي الساعات</i><b>${num(r.total_hours)} س</b></span>
+          <span><i>النقاط</i><b>${num(r.points)}</b></span>
+          <span><i>المتوسط اليومي</i><b>${num(r.avg_hours)} س</b></span>
+          <span><i>فرق الساعات</i>${hoursDelta}</span>
+        </div>
+        <div class="rc-days">${days}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+/* ------------------------------------------------------------------- group */
+
+async function renderGroup() {
+  loading();
+  const d = await api('/api/group');
+  S.group.data = d;
+  const showGroupCol = d.groups.length > 1;
+  const filtered = d.students.filter((s) => S.group.filter === 'all' || String(s.group_id) === String(S.group.filter));
+  const target = S.config.targetStudy || 6;
+
+  let body = '';
+  if (d.groups.length > 1) {
+    body += `<div class="card">${secTitle('المجموعات')}
+      ${d.groups.map((g) => `
+        <div class="person-row">
+          <div class="nm"><b>${esc(g.name)}</b><span>${esc(metaLine([!(g.name || '').includes(g.grade) ? g.grade : null, 'قائدها: ' + (g.leader_name || '—'), studentsCount(g.students)]))}</span></div>
+          <div class="val">${num(g.avg_week_points)}<small>متوسط النقاط</small></div>
+          <div class="val">${num(g.avg_study_today)}<small>ساعات النهارده</small></div>
+        </div>`).join('')}
+    </div>`;
+  }
+
+  body += `<div class="card">
+    ${secTitle('تفاصيل المجموعة (اليوم)', d.today_label)}
+    ${d.groups.length > 1 ? `<div class="field"><label>فلتر المجموعة</label>
+      <select class="input" data-act="group-filter">
+        <option value="all" ${S.group.filter === 'all' ? 'selected' : ''}>كل المجموعات</option>
+        ${d.groups.map((g) => `<option value="${g.id}" ${String(g.id) === String(S.group.filter) ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
+      </select></div>` : ''}
+    ${filtered.length ? filtered.map((s) => `
+      <div class="person-row">
+        <div class="nm">
+          <b>${esc(s.name)}</b>${s.saved_today && s.today_study < target ? ' <span class="chip">تقصير</span>' : ''}
+          <span>${esc(metaLine([s.group_name, !(s.group_name || '').includes(s.stage || '\u0000') ? s.stage : null, s.saved_today ? `النهارده ${num(s.today_study)} س / ${num(s.today_points)} نقطة` : 'ما سجلش النهارده']))}</span>
+        </div>
+        <div class="val">${num(s.week_points)}<small>نقاط الأسبوع</small></div>
+        <div class="btn-row acts">
+          <button class="btn small outline" data-act="open-sheet" data-student="${s.id}">الورقة</button>
+          <button class="btn small outline" data-act="open-msg" data-student="${s.id}">رسالة</button>
+          ${S.me.role === 'leader' ? `<button class="btn small danger" data-act="escalate" data-student="${s.id}">تصعيد</button>` : ''}
+        </div>
+      </div>`).join('') : '<div class="empty">مفيش طلاب</div>'}
+  </div>`;
+
+  shell(body);
+}
+
+/* ------------------------------------------------------------------- codes */
+
+function codeItem(c) {
+  return `<div class="code-item">
+    <div class="code-line">
+      <code>${esc(c.code)}</code>
+      <span class="badge">${esc(c.role_label)}</span>
+      ${c.active ? '<span class="badge">شغال</span>' : '<span class="badge off">متوقف</span>'}
+      <span class="badge ${c.reusable ? '' : 'one'}">${c.reusable ? 'مستمر' : `مرة واحدة · ${c.uses}/${c.max_uses}`}</span>
+    </div>
+    <div class="code-sub">${esc(c.person)}${c.group_name ? ' · ' + esc(c.group_name) : ''}${c.created_by_name ? ' · عمله ' + esc(c.created_by_name) : ''}</div>
+    <div class="btn-row acts">
+      <button class="btn small outline" data-act="copy-code" data-code="${esc(c.code)}">نسخ</button>
+      <button class="btn small outline" data-act="toggle-code" data-id="${c.id}">${c.active ? 'إيقاف' : 'تشغيل'}</button>
+      <button class="btn small danger" data-act="del-code" data-id="${c.id}">حذف</button>
+    </div>
+  </div>`;
+}
+
+async function renderCodes() {
+  loading();
+  const d = await api('/api/codes');
+  S.codes.data = d;
+  const isAdmin = S.me.role === 'admin';
+
+  let body = '';
+
+  if (S.codes.newCode) {
+    body += `<div class="banner">
+      <div class="b-head"><span class="bar"></span>كود جديد جاهز</div>
+      <div class="b-body">
+        <div class="big-code">${esc(S.codes.newCode.code)}</div>
+        <div style="text-align:center;font-size:13px">لـ ${esc(S.codes.newCode.person)} · ${S.codes.newCode.reusable ? 'كود مستمر' : 'استخدام مرة واحدة'}</div>
+      </div>
+      <div class="btn-row end" style="margin-top:8px">
+        <button class="btn small" data-act="copy-code" data-code="${esc(S.codes.newCode.code)}">انسخ الكود</button>
+        <button class="btn small outline" data-act="dismiss-code">تم</button>
+      </div>
+    </div>`;
+  }
+
+  if (d.can_manage_people) {
+    body += `<div class="card">
+      ${secTitle('إضافة شخص بالاسم')}
+      <div class="field"><label>الاسم</label><input class="input" id="p-name" placeholder="مثال: محمد أحمد علي"></div>
+      <div class="form-grid">
+        <div class="field"><label>الدور</label>
+          <select class="input" id="p-role">
+            <option value="student">طالب</option>
+            <option value="leader">قائد مجموعة</option>
+            ${isAdmin ? '<option value="supervisor">مشرف عام</option>' : ''}
+          </select>
+        </div>
+        <div class="field"><label>المجموعة</label>
+          <select class="input" id="p-group">
+            ${d.groups.map((g) => `<option value="${g.id}">${esc(metaLine([g.name, g.grade]))}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="field"><label>الصف / المرحلة (اختياري)</label><input class="input" id="p-stage" placeholder="مثال: ثانية ثانوي"></div>
+      <div class="btn-row end"><button class="btn" data-act="create-person">أضف الشخص واعمل كود</button></div>
+    </div>`;
+  }
+
+  if (d.people.length) {
+    body += `<div class="card">
+      ${secTitle('كود لشخص موجود')}
+      <div class="field"><label>الشخص</label>
+        <select class="input" id="c-user">
+          ${d.people.map((p) => `<option value="${p.id}">${esc(p.name)} — ${esc(metaLine([p.role_label, p.group_name]))}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>نوع الكود</label>
+          <select class="input" id="c-type">
+            <option value="reusable">مستمر (استخدام غير محدود)</option>
+            <option value="once">استخدام مرة واحدة</option>
+          </select>
+        </div>
+        <div class="field"><label>كود مخصص (اختياري)</label><input class="input" id="c-custom" placeholder="اتركه فاضي لتوليد كود" style="direction:ltr;text-align:left"></div>
+      </div>
+      <div class="btn-row end"><button class="btn" data-act="create-code">اعمل الكود</button></div>
+      <div class="hint">تقدر تعمل كود لأي حد ما عدا حسابات الأدمن.</div>
+    </div>`;
+  }
+
+  if (d.can_add_students) {
+    body += `<div class="card">
+      ${secTitle('إضافة طالب')}
+      <div class="field"><label>اسم الطالب</label><input class="input" id="s-name" placeholder="الاسم كامل"></div>
+      <div class="form-grid">
+        <div class="field"><label>المجموعة</label>
+          <select class="input" id="s-group">
+            ${d.groups.map((g) => `<option value="${g.id}" ${S.me.group_id && g.id === S.me.group_id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>الصف / المرحلة</label><input class="input" id="s-stage" placeholder="مثال: ثانية ثانوي"></div>
+      </div>
+      <div class="btn-row end"><button class="btn" data-act="create-student">أضف الطالب واعمل كود</button></div>
+    </div>`;
+  }
+
+  if (isAdmin) {
+    body += `<div class="card">
+      ${secTitle('إضافة مجموعة')}
+      <div class="form-grid">
+        <div class="field"><label>اسم المجموعة</label><input class="input" id="g-name" placeholder="مثال: مجموعة الفرقان"></div>
+        <div class="field" style="display:flex;align-items:flex-end"><button class="btn block" data-act="create-group">أضف</button></div>
+      </div>
+    </div>`;
+  }
+
+  body += `<div class="card">
+    ${secTitle('الأكواد', `${d.codes.length} كود`)}
+    ${d.codes.length ? d.codes.map(codeItem).join('') : '<div class="empty">مفيش أكواد لسه</div>'}
+  </div>`;
+
+  shell(body);
+}
+
+
+/* -------------------------------------------------------------- يوم الطالب */
+
+const ICON_GEAR = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.5-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.5l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 11a2 2 0 1 1 0 4z"/></svg>';
+const ICON_MOSQUE = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M12 2c2 2.4 3.4 3.6 3.4 5.2 0 1-.5 1.9-1.4 2.4V13h-4V9.6C9.1 9.1 8.6 8.2 8.6 7.2 8.6 5.6 10 4.4 12 2zM4 13h16v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-7zm7 2v6h2v-6h-2z"/></svg>';
+const ICON_HOME = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"/></svg>';
+
+function fmtMin(m) {
+  const v = Math.max(0, Math.round(Number(m) || 0));
+  if (v < 60) return `${v} د`;
+  const h = Math.floor(v / 60);
+  const r = v % 60;
+  return r ? `${h} س ${r} د` : `${h} س`;
+}
+
+function clockText(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
+}
+
+function countdownText(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  if (h) return `${h} س ${m} د`;
+  if (m) return `${m} دقيقة`;
+  return 'أقل من دقيقة';
+}
+
+function prayerCard(day) {
+  const p = day.prayer;
+  const strip = p.times
+    .filter((t) => t.loggable)
+    .map(
+      (t) => `<button class="prayer ${p.current === t.key ? 'now' : ''} ${t.place ? 'done' : ''}" data-act="prayer-cycle" data-key="${t.key}">
+        <span class="p-label">${esc(t.label)}</span>
+        <span class="p-time">${esc(t.time)}</span>
+        <span class="p-mark">${t.place === 'mosque' ? ICON_MOSQUE : t.place === 'home' ? ICON_HOME : ''}</span>
+      </button>`
+    )
+    .join('');
+  const next = p.next;
+  return `<div class="card">
+    ${secTitle('مواقيت الصلاة', p.location.city)}
+    <div class="prayer-strip">${strip}</div>
+    ${next && p.is_today ? `<div class="next-line">باقي على <b>${esc(next.label)}</b> <span id="next-countdown" data-ts="${next.ts}">${countdownText(next.in_ms)}</span></div>` : ''}
+    <div class="hint">دوس على الصلاة عشان تسجلها: مرة = في المسجد، تاني = في البيت، تالت = مسح.</div>
+  </div>`;
+}
+
+function timerCard(day) {
+  const t = day.timer;
+  const subjects = day.subjects || [];
+  const running = t.running;
+  const startMs = running && t.started_at ? Date.parse(t.started_at) : 0;
+  return `<div class="card">
+    ${secTitle('مؤقّت المذاكرة', `النهارده ${fmtMin(t.minutes_today)}`)}
+    <div class="timer-row">
+      <div class="timer-clock ${running ? 'live' : ''}" id="timer-clock" data-start="${startMs}">${running ? clockText(Date.now() - startMs) : clockText(0)}</div>
+      <div class="timer-btns">
+        ${running ? `<button class="btn" data-act="timer-stop">إيقاف وحفظ</button>` : `<button class="btn" data-act="timer-start">ابدأ الجلسة</button>`}
+      </div>
+    </div>
+    <div class="field" style="margin-top:10px"><label>المادة اللي بتذاكرها</label>
+      <select class="input" id="timer-subject">
+        ${subjects.map((s) => `<option value="${s.id}" ${String(s.id) === String(t.subject_id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="hint">إجمالي النهارده ${num(t.total_study_hours)} ساعة (مكتوب + مؤقّت). المؤقّت بيتحسب في الورقة لما تحفظ.</div>
+  </div>`;
+}
+
+function adhkarCard(day) {
+  return `<div class="card">
+    ${secTitle('الأذكار', day.adhkar.filter((a) => a.done).length + ' من ' + day.adhkar.length)}
+    <div class="adhkar-list">
+      ${day.adhkar
+        .map(
+          (a) => `<div class="adhkar-row ${a.done ? 'done' : ''}">
+        <button class="adhkar-tap" data-act="adhkar-tap" data-key="${a.key}">
+          <span class="a-label">${esc(a.label)}</span>
+          <span class="a-count">${num(a.count)}/${num(a.target)}</span>
+          <span class="a-plus">+</span>
+        </button>
+        ${a.count ? `<button class="a-reset" data-act="adhkar-reset" data-key="${a.key}" title="تصفير">↺</button>` : ''}
+      </div>`
+        )
+        .join('')}
+    </div>
+  </div>`;
+}
+
+function subjectRow(s) {
+  return `<div class="subj">
+    <div class="subj-top">
+      <b>${esc(s.name)}</b>
+      <span><bdi>${num(s.minutes)} / ${num(s.target)}</bdi> · ${s.pct}%</span>
+      <button class="subj-add" data-act="subj-add" data-id="${s.id}" title="ضيف 15 دقيقة">+15</button>
+    </div>
+    <div class="subj-bar"><i style="width:${s.pct}%"></i></div>
+  </div>`;
+}
+
+function subjectsCard(day) {
+  const rel = day.subjects.filter((s) => s.kind === 'religious');
+  const wor = day.subjects.filter((s) => s.kind === 'worldly');
+  return `<div class="card">
+    ${secTitle('مواد المذاكرة', 'دقايق الأسبوع / المستهدف')}
+    <div class="subj-group">ديني</div>
+    ${rel.map(subjectRow).join('')}
+    <div class="subj-group">دنيوي</div>
+    ${wor.map(subjectRow).join('')}
+  </div>`;
+}
+
+function reviewCard(day) {
+  const items = day.review || [];
+  const open = items.filter((i) => i.status === 'open');
+  return `<div class="card">
+    ${secTitle('محتاج مراجعة', open.length ? `${open.length} بند` : '')}
+    ${
+      items.length
+        ? items
+            .map(
+              (r) => `<div class="rev-row ${r.status === 'done' ? 'done' : ''}">
+        <button class="rev-check" data-act="review-toggle" data-id="${r.id}" data-status="${r.status}">✓</button>
+        <div class="rev-t"><b>${esc(r.title)}</b>${r.subject_name ? `<span>${esc(r.subject_name)}</span>` : ''}</div>
+        <button class="rev-del" data-act="review-del" data-id="${r.id}">×</button>
+      </div>`
+            )
+            .join('')
+        : '<div class="empty">مفيش حاجة محتاجة مراجعة</div>'
+    }
+    <div class="rev-add">
+      <input class="input" id="rev-title" placeholder="إيه اللي محتاج مراجعة؟">
+      <select class="input" id="rev-subject">
+        <option value="">من غير مادة</option>
+        ${(day.subjects || []).map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}
+      </select>
+      <button class="btn small" data-act="review-add">أضف</button>
+    </div>
+  </div>`;
+}
+
+function daySections(day) {
+  if (!day) return '';
+  return prayerCard(day) + timerCard(day) + adhkarCard(day) + subjectsCard(day) + reviewCard(day);
+}
+
+function startTicker() {
+  if (S.tick) clearInterval(S.tick);
+  const clock = document.getElementById('timer-clock');
+  const next = document.getElementById('next-countdown');
+  if (!clock && !next) return;
+  S.tick = setInterval(() => {
+    const c = document.getElementById('timer-clock');
+    if (c) {
+      const start = Number(c.dataset.start) || 0;
+      if (start) c.textContent = clockText(Date.now() - start);
+    }
+    const n = document.getElementById('next-countdown');
+    if (n) {
+      const ts = Number(n.dataset.ts);
+      if (ts) n.textContent = countdownText(ts - Date.now());
+    }
+  }, 1000);
+}
+
+/* ---------------------------------------------------------------- إعدادات */
+
+async function renderSettings() {
+  loading();
+  const s = await api('/api/settings');
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  const body = `
+    <div class="card">
+      ${secTitle('المظهر')}
+      <div class="theme-row">
+        <button class="theme-opt ${!isDark ? 'active' : ''}" data-act="set-theme" data-theme="light">
+          <span class="swatch light"></span> فاتح (زي شاشات المعهد)
+        </button>
+        <button class="theme-opt ${isDark ? 'active' : ''}" data-act="set-theme" data-theme="dark">
+          <span class="swatch dark"></span> ليلي
+        </button>
+      </div>
+    </div>
+
+    <div class="card">
+      ${secTitle('موقعك لمواقيت الصلاة', s.city || s.default_location.city)}
+      <div class="field"><label>المدينة (للاسم بس)</label>
+        <input class="input" id="loc-city" value="${esc(s.city || '')}" placeholder="مثال: القاهرة">
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>خط العرض</label><input class="input" id="loc-lat" value="${s.lat != null ? s.lat : ''}" placeholder="${s.default_location.lat}" inputmode="decimal"></div>
+        <div class="field"><label>خط الطول</label><input class="input" id="loc-lng" value="${s.lng != null ? s.lng : ''}" placeholder="${s.default_location.lng}" inputmode="decimal"></div>
+      </div>
+      <div class="btn-row end">
+        <button class="btn small outline" data-act="locate">استخدم موقعي الحالي</button>
+        <button class="btn small" data-act="save-location">حفظ</button>
+      </div>
+      <div class="hint">لو مكتبتش إحداثيات، المواقيت بتتحسب على ${esc(s.default_location.city)}.</div>
+    </div>
+
+    <div class="card">
+      ${secTitle('حسابك')}
+      <div class="kv"><span>الاسم</span><b>${esc(S.me.name)}</b></div>
+      <div class="kv"><span>الدور</span><b>${esc(S.me.role_label)}</b></div>
+      ${S.me.group_name ? `<div class="kv"><span>المجموعة</span><b>${esc(S.me.group_name)}</b></div>` : ''}
+      <div class="btn-row end" style="margin-top:10px"><button class="btn small outline" data-act="logout">خروج</button></div>
+    </div>`;
+
+  shell(body);
+}
+
+async function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try {
+    localStorage.setItem('theme', theme);
+  } catch (_) {}
+  await api('/api/settings', { body: { theme } }).catch(() => {});
+  if (S.view === 'settings') renderSettings();
+  else toast(theme === 'dark' ? 'المظهر الليلي اتفعّل' : 'رجعنا للمظهر الفاتح');
+}
+
+/* ---------------------------------------------------------------- actions */
+
+async function go(view) {
+  S.view = view;
+  try {
+    if (view === 'home') await renderHome();
+    else if (view === 'sheet') await renderSheet();
+    else if (view === 'messages') await renderMessages();
+    else if (view === 'report') await renderReport();
+    else if (view === 'group') await renderGroup();
+    else if (view === 'codes') await renderCodes();
+    else if (view === 'settings') await renderSettings();
+  } catch (e) {
+    if (e.status === 401) return;
+    shell(`<div class="card"><div class="empty">${esc(e.message)}</div></div>`);
+  }
+}
+
+async function cyclePrayer(key) {
+  const day = (S.home && S.home.student && S.home.student.day) || null;
+  const cur = day ? (day.prayer.times.find((t) => t.key === key) || {}).place : null;
+  const nextPlace = !cur ? 'mosque' : cur === 'mosque' ? 'home' : null;
+  const r = await api('/api/prayer', { body: { prayer: key, place: nextPlace } });
+  if (S.home && S.home.student) S.home.student.day = r.day;
+  toast(nextPlace === 'mosque' ? 'اتسجلت في المسجد ✓' : nextPlace === 'home' ? 'اتسجلت في البيت ✓' : 'اتمسحت');
+  return renderHome();
+}
+
+async function tapAdhkar(key) {
+  const r = await api('/api/adhkar', { body: { adhkar: key } });
+  const day = S.home && S.home.student ? S.home.student.day : null;
+  if (day) {
+    const item = day.adhkar.find((a) => a.key === key);
+    if (item) {
+      item.count = r.count;
+      item.done = r.done;
+    }
+    const card = document.querySelector('.adhkar-list');
+    if (card) {
+      // تحديث سريع في المكان من غير ما نعمل رندر كامل (عشان الضغط يبقى سلس)
+      const rows = card.querySelectorAll('.adhkar-row');
+      const idx = day.adhkar.findIndex((a) => a.key === key);
+      const row = rows[idx];
+      if (row) {
+        row.classList.toggle('done', r.done);
+        const cnt = row.querySelector('.a-count');
+        if (cnt) cnt.textContent = `${r.count}/${r.target}`;
+      }
+      if (r.done) toast('خلصت الورد ✓');
+      return;
+    }
+  }
+  return renderHome();
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    toast('اتنسخ ✓');
+  } catch (_) {
+    toast('انسخه بإيدك: ' + text, true);
+  }
+}
+
+async function onClick(e) {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.tagName === 'A') return;
+  const act = el.dataset.act;
+
+  try {
+    if (act === 'logout') {
+      await api('/api/logout', { method: 'POST' });
+      S.me = null;
+      S.sheet = { date: null, studentId: null };
+      renderLogin();
+      return;
+    }
+    if (act === 'go') return go(el.dataset.view);
+    if (act === 'save-sheet') return saveSheet(el);
+    if (act === 'send-msg') return sendMessage(el);
+    if (act === 'read-msg') {
+      await api('/api/messages/read', { body: { ids: [Number(el.dataset.id)] } });
+      return renderHome();
+    }
+    if (act === 'open-sheet') {
+      S.sheet.studentId = Number(el.dataset.student);
+      S.sheet.date = null;
+      return go('sheet');
+    }
+    if (act === 'open-msg') {
+      S.msg.to = String(el.dataset.student);
+      return go('messages');
+    }
+    if (act === 'escalate') {
+      const st = (S.group.data.students || []).find((s) => String(s.id) === String(el.dataset.student));
+      const sup = (S.group.data.people || []).find((p) => p.role === 'supervisor');
+      if (!sup) return toast('مفيش مشرف عام مسجل.', true);
+      S.msg.to = String(sup.id);
+      S.msg.draft = `المشرف العام، الطالب ${st ? st.name : ''} عنده تقصير الأسبوع ده: نقاط ${st ? num(st.week_points) : ''} ومذاكرة ${st ? num(st.week_hours) : ''} ساعة. محتاج متابعة من حضرتك.`;
+      return go('messages');
+    }
+    if (act === 'week-prev') {
+      S.week.offset -= 1;
+      return renderReport();
+    }
+    if (act === 'week-next') {
+      if (S.week.offset < 0) S.week.offset += 1;
+      return renderReport();
+    }
+    if (act === 'week-now') {
+      S.week.offset = 0;
+      return renderReport();
+    }
+    if (act === 'sort') {
+      const k = el.dataset.key;
+      if (S.week.sort.key === k) S.week.sort.dir = S.week.sort.dir === 'asc' ? 'desc' : 'asc';
+      else S.week.sort = { key: k, dir: k === 'name' ? 'asc' : 'desc' };
+      return fillReportTable();
+    }
+    if (act === 'copy-code') return copyText(el.dataset.code);
+    if (act === 'dismiss-code') {
+      S.codes.newCode = null;
+      return renderCodes();
+    }
+    if (act === 'create-code') {
+      const userId = Number(document.getElementById('c-user').value);
+      const reusable = document.getElementById('c-type').value === 'reusable';
+      const custom = document.getElementById('c-custom').value.trim();
+      el.disabled = true;
+      const r = await api('/api/codes', { body: { user_id: userId, reusable, code: custom || undefined } });
+      S.codes.newCode = { code: r.code, person: r.person, reusable: r.reusable };
+      toast('اتعمل الكود ✓');
+      return renderCodes();
+    }
+    if (act === 'create-person') {
+      const name = document.getElementById('p-name').value.trim();
+      const role = document.getElementById('p-role').value;
+      const group_id = Number(document.getElementById('p-group').value) || null;
+      const stage = document.getElementById('p-stage').value.trim();
+      if (name.length < 3) return toast('اكتب الاسم كامل.', true);
+      el.disabled = true;
+      const r = await api('/api/people', { body: { name, role, group_id, stage } });
+      S.codes.newCode = r.code ? { code: r.code, person: r.person.name, reusable: true } : null;
+      toast(`اتضاف ${r.person.name} ✓`);
+      return renderCodes();
+    }
+    if (act === 'create-student') {
+      const name = document.getElementById('s-name').value.trim();
+      const group_id = Number(document.getElementById('s-group').value);
+      const stage = document.getElementById('s-stage').value.trim();
+      if (name.length < 3) return toast('اكتب اسم الطالب كامل.', true);
+      el.disabled = true;
+      const r = await api('/api/students', { body: { name, group_id, stage } });
+      S.codes.newCode = { code: r.code, person: r.student.name, reusable: r.reusable };
+      toast('اتضاف الطالب ✓');
+      return renderCodes();
+    }
+    if (act === 'create-group') {
+      const name = document.getElementById('g-name').value.trim();
+      if (name.length < 2) return toast('اكتب اسم المجموعة.', true);
+      el.disabled = true;
+      await api('/api/groups', { body: { name } });
+      toast('اتضافت المجموعة ✓');
+      return renderCodes();
+    }
+    if (act === 'toggle-code') {
+      await api('/api/codes/' + el.dataset.id + '/toggle', { method: 'POST' });
+      return renderCodes();
+    }
+    if (act === 'set-theme') return setTheme(el.dataset.theme);
+    if (act === 'prayer-cycle') return cyclePrayer(el.dataset.key);
+    if (act === 'timer-start') {
+      const sel = document.getElementById('timer-subject');
+      const r = await api('/api/timer/start', { body: { subject_id: sel ? Number(sel.value) : null } });
+      toast(r.already ? 'المؤقّت شغال بالفعل' : 'ابدأنا الجلسة، ربنا يوفقك');
+      return renderHome();
+    }
+    if (act === 'timer-stop') {
+      const r = await api('/api/timer/stop', { body: {} });
+      toast(`تم حفظ ${fmtMin(r.minutes)} مذاكرة ✓`);
+      return renderHome();
+    }
+    if (act === 'adhkar-tap') return tapAdhkar(el.dataset.key);
+    if (act === 'adhkar-reset') {
+      await api('/api/adhkar', { body: { adhkar: el.dataset.key, count: 0 } });
+      return renderHome();
+    }
+    if (act === 'subj-add') {
+      const r = await api('/api/subjects/' + el.dataset.id + '/minutes', { body: { minutes: 15 } });
+      toast('اتضاف 15 دقيقة ✓');
+      return renderHome();
+    }
+    if (act === 'review-add') {
+      const title = (document.getElementById('rev-title').value || '').trim();
+      const subj = document.getElementById('rev-subject').value;
+      if (title.length < 2) return toast('اكتب اسم الحاجة الأول.', true);
+      await api('/api/review', { body: { title, subject_id: subj ? Number(subj) : null } });
+      toast('اتضافت للمراجعة ✓');
+      return renderHome();
+    }
+    if (act === 'review-toggle') {
+      const next = el.dataset.status === 'done' ? 'open' : 'done';
+      await api('/api/review/' + el.dataset.id, { method: 'PATCH', body: { status: next } });
+      return renderHome();
+    }
+    if (act === 'review-del') {
+      await api('/api/review/' + el.dataset.id, { method: 'DELETE' });
+      return renderHome();
+    }
+    if (act === 'locate') {
+      if (!navigator.geolocation) return toast('جهازك مش بيدعم تحديد الموقع.', true);
+      toast('بنجيب موقعك…');
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = Number(pos.coords.latitude.toFixed(4));
+          const lng = Number(pos.coords.longitude.toFixed(4));
+          await api('/api/settings', { body: { lat, lng, city: 'موقعي' } });
+          toast('اتحدد موقعك ✓');
+          renderSettings();
+        },
+        () => toast('مقدرناش نجيب الموقع، اكتب الإحداثيات بإيدك.', true),
+        { timeout: 10000 }
+      );
+      return;
+    }
+    if (act === 'save-location') {
+      const city = (document.getElementById('loc-city').value || '').trim();
+      const lat = document.getElementById('loc-lat').value.trim();
+      const lng = document.getElementById('loc-lng').value.trim();
+      await api('/api/settings', { body: { lat: lat || null, lng: lng || null, city: city || null } });
+      toast('اتحفظ ✓');
+      return renderSettings();
+    }
+    if (act === 'del-code') {
+      if (!confirm('تحذف الكود ده؟')) return;
+      await api('/api/codes/' + el.dataset.id, { method: 'DELETE' });
+      toast('اتحذف');
+      return renderCodes();
+    }
+  } catch (ex) {
+    toast(ex.message, true);
+    el.disabled = false;
+  }
+}
+
+function onChange(e) {
+  const t = e.target;
+  if (t.matches('input[data-key]') || t.id === 'study' || t.id === 'sleep') updatePreview();
+  if (t.dataset.act === 'sheet-day') {
+    const v = t.value;
+    if (v === '__pick') {
+      const wrap = document.getElementById('date-pick-wrap');
+      if (wrap) wrap.style.display = '';
+      const pick = document.getElementById('date-pick');
+      if (pick) pick.focus();
+      return;
+    }
+    if (v === '__yesterday') {
+      const y = new Intl.DateTimeFormat('en-CA', { timeZone: S.config.timezone }).format(new Date(Date.now() - 86400000));
+      S.sheet.date = y;
+    } else {
+      S.sheet.date = v;
+    }
+    return renderSheet();
+  }
+  if (t.dataset.act === 'sheet-student') {
+    S.sheet.studentId = Number(t.value);
+    return renderSheet();
+  }
+  if (t.dataset.act === 'msg-to') {
+    S.msg.to = t.value;
+  }
+  if (t.dataset.act === 'week-group') {
+    S.week.group = t.value;
+    return renderReport();
+  }
+  if (t.dataset.act === 'week-grade') {
+    S.week.grade = t.value;
+    S.week.group = 'all';
+    return renderReport();
+  }
+  if (t.dataset.act === 'rc-sort') {
+    const k = t.value;
+    S.week.sort = { key: k, dir: k === 'name' || k === 'group_rank' ? 'asc' : 'desc' };
+    return fillReportTable();
+  }
+  if (t.dataset.act === 'group-filter') {
+    S.group.filter = t.value;
+    return renderGroup();
+  }
+}
+
+function onInput(e) {
+  if (e.target.id === 'study' || e.target.id === 'sleep') updatePreview();
+}
+
+/* -------------------------------------------------------------------- boot */
+
+async function boot() {
+  document.addEventListener('click', onClick);
+  document.addEventListener('change', onChange);
+  document.addEventListener('input', onInput);
+  try {
+    const me = await api('/api/me');
+    if (!me.user) return renderLogin();
+    S.me = me.user;
+    S.config = me.config;
+    S.today = me.config.today;
+    const stored = (() => {
+      try {
+        return localStorage.getItem('theme');
+      } catch (_) {
+        return null;
+      }
+    })();
+    if (stored) document.documentElement.dataset.theme = stored;
+    if (me.settings && me.settings.theme) document.documentElement.dataset.theme = me.settings.theme;
+    await go('home');
+  } catch (e) {
+    renderLogin();
+  }
+}
+
+boot();

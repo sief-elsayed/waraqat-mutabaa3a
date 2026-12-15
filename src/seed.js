@@ -1,0 +1,239 @@
+'use strict';
+
+const { db } = require('./db');
+const D = require('./domain');
+const { prayerTimesUtc } = require('./prayer');
+
+// مولّد أرقام ثابت عشان الداتا التجريبية تطلع نفسها كل مرة
+function makeRnd(seed) {
+  let s = seed >>> 0;
+  return function rnd() {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+const DEMO_CODES = [
+  { code: 'ADMIN-2026', who: 'admin', max: 0 },
+  { code: 'SUP-2026', who: 'supervisor', max: 0 },
+  { code: 'LEAD-G3', who: 'leader1', max: 0 },
+  { code: 'LEAD-G2A', who: 'leader2', max: 0 },
+  { code: 'LEAD-G2B', who: 'leader3', max: 0 },
+  { code: 'LEAD-G1A', who: 'leader4', max: 0 },
+  { code: 'LEAD-G1B', who: 'leader5', max: 0 },
+  { code: 'STU-YOUSSEF', who: 'student1', max: 0 },
+  { code: 'STU-OMAR', who: 'student2', max: 1 },
+  { code: 'STU-MAHMOUD', who: 'student17', max: 0 },
+];
+
+// هيكل المجموعات: مجموعة لتالتة ثانوي، اتنين لتانية، اتنين لأولى
+const GROUP_PLAN = [
+  { key: 'g3', name: 'ثالثة ثانوي', grade: 'ثالثة ثانوي', leader: 'أ. خالد إبراهيم' },
+  { key: 'g2a', name: 'ثانية ثانوي أ', grade: 'ثانية ثانوي', leader: 'أ. أحمد سامي فؤاد' },
+  { key: 'g2b', name: 'ثانية ثانوي ب', grade: 'ثانية ثانوي', leader: 'أ. محمود فتحي' },
+  { key: 'g1a', name: 'أولى ثانوي أ', grade: 'أولى ثانوي', leader: 'أ. مصطفى كامل' },
+  { key: 'g1b', name: 'أولى ثانوي ب', grade: 'أولى ثانوي', leader: 'أ. طارق عبد العزيز' },
+];
+
+const STUDENT_PLAN = [
+  ['g3', ['محمود سيد', 'إبراهيم عادل', 'أحمد فتحي', 'حسن علي']],
+  ['g2a', ['يوسف عبد الله', 'عمر خالد', 'مصطفى حسن', 'زياد طارق', 'عبد الله محمد']],
+  ['g2b', ['كريم مصطفى', 'طه إسلام', 'سيف الدين أشرف', 'أنس محمود']],
+  ['g1a', ['مالك حسام', 'يوسف شعبان', 'عمرو ياسر', 'هشام عاطف']],
+  ['g1b', ['بلال شريف', 'مروان خليل', 'أيمن صلاح', 'نادر فوزي']],
+];
+
+// مواد المذاكرة لازم تكون موجودة دايمًا (مش جزء من البيانات التجريبية)
+async function ensureSubjects() {
+  const n = await db.prepare('SELECT COUNT(*) AS n FROM subjects').get().n;
+  if (n > 0) return;
+  const ins = db.prepare('INSERT INTO subjects (name, kind, weekly_target_minutes, sort) VALUES (?,?,?,?)');
+  D.DEFAULT_SUBJECTS.forEach((s, i) => ins.run(s.name, s.kind, s.weekly_target_minutes, i));
+}
+
+async function seed({ force = false } = {}) {
+  await ensureSubjects();
+  const count = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  if (count > 0 && !force) return { seeded: false, reason: 'already has data' };
+  if (force) {
+    await db.exec('DELETE FROM messages; DELETE FROM sheets; DELETE FROM sessions; DELETE FROM codes; DELETE FROM users; DELETE FROM groups;');
+    await db.exec('DELETE FROM study_sessions; DELETE FROM subject_logs; DELETE FROM prayer_logs; DELETE FROM adhkar_logs; DELETE FROM review_items; DELETE FROM user_settings;');
+    if (db.engine === 'sqlite') await db.exec("DELETE FROM sqlite_sequence WHERE name IN ('messages','sheets','codes','users','groups','study_sessions','subject_logs','prayer_logs','adhkar_logs','review_items')");
+  }
+
+  const today = D.todayStr();
+
+  const insGroup = await db.prepare("INSERT INTO groups (name, grade, created_at) VALUES (?,?,datetime('now'))");
+  const insUser = await db.prepare("INSERT INTO users (name, role, group_id, stage, phone, created_at) VALUES (?,?,?,?,?,datetime('now'))");
+  const insCode = await db.prepare("INSERT INTO codes (code, user_id, max_uses, created_by, created_at) VALUES (?,?,?,?,datetime('now'))");
+
+  const runSeed = () => db.tx(async () => {
+    const groupIds = {};
+    for (const g of GROUP_PLAN) groupIds[g.key] = (await insGroup.run(g.name, g.grade)).lastInsertRowid;
+
+    const admin = (await insUser.run('إدارة المعهد', 'admin', null, null, null)).lastInsertRowid;
+    const supervisor = (await insUser.run('أ. عبد الرحمن مصطفى', 'supervisor', null, null, '01000000001')).lastInsertRowid;
+    const leaderIds = {};
+    for (let i = 0; i < GROUP_PLAN.length; i++) {
+      const g = GROUP_PLAN[i];
+      leaderIds[g.key] = (await insUser.run(g.leader, 'leader', groupIds[g.key], g.grade, `0100000001${i}`)).lastInsertRowid;
+    }
+
+    const skills = [0.85, 0.6, 0.72, 0.45, 0.66, 0.9, 0.55, 0.78, 0.4, 0.68, 0.5, 0.74, 0.62, 0.8, 0.48, 0.7, 0.58, 0.88, 0.42, 0.76, 0.64];
+    let si = 0;
+    const students = [];
+    for (const [gkey, names] of STUDENT_PLAN) {
+      const g = GROUP_PLAN.find((x) => x.key === gkey);
+      for (const nm of names) {
+        students.push({
+          name: nm,
+          group: groupIds[gkey],
+          stage: g.grade,
+          skill: skills[si % skills.length],
+          id: (await insUser.run(nm, 'student', groupIds[gkey], g.grade, `0110000${String(1000 + si).slice(1)}`)).lastInsertRowid,
+        });
+        si++;
+      }
+    }
+
+    // 14 يوم ورا بعض، آخرهم النهارده
+    const rnd = makeRnd(424242);
+    const insSheet = await db.prepare(`
+      INSERT INTO sheets (student_id, day, items, study_hours, manual_hours, timer_minutes, sleep_hours, points, completion, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))
+      ON CONFLICT (student_id, day) DO UPDATE SET
+        items=excluded.items, study_hours=excluded.study_hours, manual_hours=excluded.manual_hours,
+        timer_minutes=excluded.timer_minutes, sleep_hours=excluded.sleep_hours,
+        points=excluded.points, completion=excluded.completion
+    `);
+    const subjects = await db.prepare('SELECT * FROM subjects ORDER BY id').all();
+    const insSubLog = await db.prepare(`
+      INSERT INTO subject_logs (student_id, day, subject_id, minutes) VALUES (?,?,?,?)
+      ON CONFLICT (student_id, day, subject_id) DO UPDATE SET minutes = subject_logs.minutes + excluded.minutes
+    `);
+
+    for (const st of students) {
+      for (let back = 13; back >= 0; back--) {
+        const day = D.addDays(today, -back);
+        const dow = D.parseDay(day).getUTCDay(); // 5=الجمعة
+        // الجمعة أخف شوية، وفيه يوم أو يومين فاضي
+        const skip = rnd() < 0.06;
+        if (skip) continue;
+        const effort = Math.min(1, Math.max(0.15, st.skill + (rnd() - 0.5) * 0.35 + (dow === 5 ? -0.15 : 0)));
+        const items = [];
+        for (const sec of D.SECTIONS) {
+          for (const it of sec.items) {
+            const p = sec.key === 'salah' ? effort * 0.95 : sec.key === 'adhkar' ? effort * 0.9 : effort * 0.75;
+            if (rnd() < p) items.push(it.key);
+          }
+        }
+        const study = Math.round((effort * 8 + (rnd() - 0.5) * 2) * 10) / 10;
+        const sleep = Math.round((6 + rnd() * 3) * 10) / 10;
+        const calc = D.computeSheet(items, study, sleep);
+        // توزيع ساعات المذاكرة على المواد (ديني/دنيوي) عشان نسب المواد تبان حقيقية
+        const totalMin = Math.round(study * 60);
+        const religious = subjects.filter((x) => x.kind === 'religious');
+        const worldly = subjects.filter((x) => x.kind === 'worldly');
+        // الديني حوالي 55% من الوقت، والباقي للدنيوي، وكل مادة بتاخد جزء عشوائي
+        const relMin = Math.round(totalMin * (0.45 + rnd() * 0.2));
+        const distribute = async (list, total) => {
+          const weights = list.map(() => 0.4 + rnd());
+          const sum = weights.reduce((a, b) => a + b, 0);
+          for (let i = 0; i < list.length; i++) {
+            const m = Math.round((weights[i] / sum) * total);
+            if (m > 0) await insSubLog.run(st.id, day, list[i].id, m);
+          }
+        };
+        await distribute(religious, relMin);
+        await distribute(worldly, totalMin - relMin);
+        // الطالب الأول عنده مؤقّت شغال النهارده (45 دقيقة) كعيّنة
+        const isDemoTimer = st.name === 'يوسف عبد الله' && day === today;
+        const timerMin = isDemoTimer ? 45 : 0;
+        const manual = isDemoTimer ? Math.max(0, Math.round((study - 0.75) * 10) / 10) : study;
+        await insSheet.run(st.id, day, JSON.stringify(items), study, manual, timerMin, sleep, calc.points, calc.completion);
+        if (isDemoTimer) {
+          await db.prepare("INSERT INTO study_sessions (student_id, day, subject_id, started_at, ended_at, minutes, source) VALUES (?,?,?,datetime('now','-45 minutes'),datetime('now'),45,'timer')").run(
+            st.id,
+            day,
+            religious[0].id
+          );
+        }
+      }
+    }
+
+    // سجلات الصلاة والأذكار والمراجعة لليوم
+    const insPrayer = await db.prepare(`INSERT INTO prayer_logs (student_id, day, prayer, place) VALUES (?,?,?,?)
+      ON CONFLICT (student_id, day, prayer) DO UPDATE SET place = excluded.place`);
+    const insAdhkar = await db.prepare(`INSERT INTO adhkar_logs (student_id, day, adhkar, count, target) VALUES (?,?,?,?,?)
+      ON CONFLICT (student_id, day, adhkar) DO UPDATE SET count = excluded.count, target = excluded.target`);
+    const insReview = await db.prepare("INSERT INTO review_items (student_id, title, subject_id, note, created_at) VALUES (?,?,?,?,datetime('now'))");
+    const subjectsAll = await db.prepare('SELECT * FROM subjects ORDER BY id').all();
+    const reviewBank = [
+      { title: 'سورة البقرة: أول 20 آية', subject: 'قرآن' },
+      { title: 'أحكام الطهارة — باب الوضوء', subject: 'فقه' },
+      { title: 'حديث «إنما الأعمال بالنيات»', subject: 'حديث' },
+      { title: 'غزوة بدر — الأسباب والنتائج', subject: 'سيرة' },
+      { title: 'أركان الإيمان وشرحها', subject: 'توحيد' },
+      { title: 'تفسير سورة الفاتحة', subject: 'تفسير' },
+      { title: 'قواعد النحو: المبتدأ والخبر', subject: 'لغة عربية' },
+      { title: 'قوانين المساحات والحجوم', subject: 'رياضيات' },
+    ];
+    for (const st of students) {
+      const pt = prayerTimesUtc(today, 30.0444, 31.2357);
+      for (const pr of ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha']) {
+        if (pt[pr].getTime() > Date.now()) continue; // لسه ما جاش وقتها
+        if (rnd() < 0.8) await insPrayer.run(st.id, today, pr, rnd() < 0.55 ? 'mosque' : 'home');
+      }
+      for (const a of D.ADHKAR) {
+        const c = Math.round(a.target * (0.3 + rnd() * 0.8));
+        await insAdhkar.run(st.id, today, a.key, Math.min(a.target, c), a.target);
+      }
+      const nItems = 1 + Math.floor(rnd() * 3);
+      const used = new Set();
+      for (let i = 0; i < nItems; i++) {
+        const item = reviewBank[Math.floor(rnd() * reviewBank.length)];
+        if (used.has(item.title)) continue;
+        used.add(item.title);
+        const sub = subjectsAll.find((x) => x.name === item.subject);
+        await insReview.run(st.id, item.title, sub ? sub.id : null, null);
+      }
+    }
+
+    const byKey = {
+      admin,
+      supervisor,
+      leader1: leaderIds.g3,
+      leader2: leaderIds.g2a,
+      leader3: leaderIds.g2b,
+      leader4: leaderIds.g1a,
+      leader5: leaderIds.g1b,
+      student1: students[0].id,
+      student2: students[1].id,
+      student17: students[16].id,
+    };
+    for (const c of DEMO_CODES) await insCode.run(c.code, byKey[c.who], c.max, admin);
+
+    // رسايل تجريبية
+    const insMsg = await db.prepare('INSERT INTO messages (from_id, to_id, body, pinned, created_at, read_at) VALUES (?,?,?,?,?,?)');
+    const ago = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    await insMsg.run(leaderIds.g2a, students[0].id, 'بارك الله فيك يا يوسف على اجتهادك الأسبوع ده، كمّل كده.', 0, ago(30), ago(20));
+    await insMsg.run(students[2].id, leaderIds.g2a, 'أستاذ أحمد، أنا مسافر يوم الجمعة، ممكن أقدّم ورد الخميس؟', 0, ago(9), null);
+    await insMsg.run(supervisor, students[0].id, 'يا يوسف، لاحظت إن الورد ناقص الأسبوع ده. عايز أشوفك بكرة بعد العصر في المسجد.', 1, ago(3), null);
+    await insMsg.run(supervisor, students[3].id, 'يا زياد، ساعات المذاكرة عندك أقل من 6 ساعات أغلب الأيام. ابدأ النهارده بساعتين زيادة.', 1, ago(4), null);
+    await insMsg.run(leaderIds.g2a, supervisor, 'المشرف العام، زياد طارق عنده تقصير في المذاكرة الأسبوع ده، محتاج متابعة من حضرتك.', 0, ago(26), ago(25));
+    await insMsg.run(leaderIds.g3, students[1].id, 'حسن، أنت غايب عن الورد من 3 أيام. إيه اللي حصل؟', 0, ago(50), null);
+
+    return { seeded: true, groups: GROUP_PLAN.length, users: 3 + GROUP_PLAN.length + students.length, subjects: subjectsAll.length };
+  });
+
+  return await runSeed();
+}
+
+if (require.main === module) {
+  const force = process.argv.includes('--force');
+  const res = seed({ force });
+  console.log(res.seeded ? 'Seed OK' : `Seed skipped: ${res.reason}`);
+  console.log('Demo codes:', DEMO_CODES.map((c) => c.code).join(', '));
+}
+
+module.exports = { seed, ensureSubjects, DEMO_CODES, GROUP_PLAN };

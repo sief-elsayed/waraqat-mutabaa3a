@@ -1,0 +1,1216 @@
+'use strict';
+
+const crypto = require('crypto');
+const express = require('express');
+const { db } = require('./db');
+const D = require('./domain');
+const { dayPrayers } = require('./prayer');
+
+const router = express.Router();
+const COOKIE = 'sid';
+const SESSION_DAYS = 60;
+
+/* ------------------------------------------------------------------ helpers */
+
+const stmt = {
+  userByToken: db.prepare(`
+    SELECT u.*, g.name AS group_name
+    FROM sessions s JOIN users u ON u.id = s.user_id
+    LEFT JOIN groups g ON g.id = u.group_id
+    WHERE s.token = ?`),
+  userById: db.prepare(`
+    SELECT u.*, g.name AS group_name FROM users u
+    LEFT JOIN groups g ON g.id = u.group_id WHERE u.id = ?`),
+  studentsOfGroup: db.prepare(`
+    SELECT u.*, g.name AS group_name FROM users u
+    LEFT JOIN groups g ON g.id = u.group_id
+    WHERE u.role='student' AND u.active=1 AND u.group_id = ? ORDER BY u.name`),
+  allStudents: db.prepare(`
+    SELECT u.*, g.name AS group_name FROM users u
+    LEFT JOIN groups g ON g.id = u.group_id
+    WHERE u.role='student' AND u.active=1 ORDER BY g.name, u.name`),
+  groups: db.prepare('SELECT * FROM groups ORDER BY id'),
+  groupById: db.prepare('SELECT * FROM groups WHERE id = ?'),
+  leaderOfGroup: db.prepare("SELECT * FROM users WHERE role='leader' AND active=1 AND group_id = ? ORDER BY id LIMIT 1"),
+  supervisors: db.prepare("SELECT * FROM users WHERE role='supervisor' AND active=1 ORDER BY id"),
+  sheet: db.prepare('SELECT * FROM sheets WHERE student_id = ? AND day = ?'),
+  sheetsRange: db.prepare('SELECT * FROM sheets WHERE student_id = ? AND day BETWEEN ? AND ?'),
+  unread: db.prepare(`
+    SELECT m.*, u.name AS from_name, u.role AS from_role
+    FROM messages m JOIN users u ON u.id = m.from_id
+    WHERE m.to_id = ? AND m.read_at IS NULL ORDER BY m.created_at DESC`),
+};
+
+async function sessionUser(req) {
+  const token = req.cookies && req.cookies[COOKIE];
+  if (!token) return null;
+  const row = await stmt.userByToken.get(token);
+  if (!row || !row.active) return null;
+  return row;
+}
+
+function publicUser(u) {
+  if (!u) return null;
+  return {
+    id: u.id,
+    name: u.name,
+    role: u.role,
+    role_label: D.ROLE_LABELS[u.role],
+    group_id: u.group_id,
+    group_name: u.group_name || null,
+    stage: u.stage || null,
+  };
+}
+
+function fail(res, code, message) {
+  return res.status(code).json({ error: message });
+}
+
+async function requireAuth(req, res, next) {
+  const u = await sessionUser(req);
+  if (!u) return fail(res, 401, 'الجلسة انتهت، ادخل بالكود من جديد.');
+  req.user = u;
+  next();
+}
+
+function isStaff(u) {
+  return u.role === 'leader' || u.role === 'supervisor' || u.role === 'admin';
+}
+
+function byArabicName(a, b) {
+  return String(a.name).localeCompare(String(b.name), 'ar');
+}
+
+async function groupIdsOfGrade(grade) {
+  return new Set((await db.prepare('SELECT id FROM groups WHERE grade = ?').all(grade)).map((r) => r.id));
+}
+
+async function visibleStudents(user, groupFilter, gradeFilter) {
+  let list;
+  if (user.role === 'student') list = [await stmt.userById.get(user.id)];
+  else if (user.role === 'leader') list = user.group_id ? await stmt.studentsOfGroup.all(user.group_id) : [];
+  else if (groupFilter && groupFilter !== 'all') list = await stmt.studentsOfGroup.all(Number(groupFilter));
+  else list = await stmt.allStudents.all();
+  if (gradeFilter && gradeFilter !== 'all') {
+    const ids = await groupIdsOfGrade(gradeFilter);
+    list = list.filter((s) => ids.has(s.group_id));
+  }
+  return list.slice().sort(byArabicName);
+}
+
+async function gradesList() {
+  return (await db.prepare('SELECT grade, COUNT(*) AS n FROM groups WHERE grade IS NOT NULL GROUP BY grade ORDER BY MIN(id)').all())
+    .map((r) => ({ grade: r.grade, groups: r.n }));
+}
+
+function canSeeStudent(user, student) {
+  if (!student) return false;
+  if (user.role === 'student') return student.id === user.id;
+  if (user.role === 'leader') return student.group_id && student.group_id === user.group_id;
+  return user.role === 'supervisor' || user.role === 'admin';
+}
+
+function isoUtc(sqliteTs) {
+  if (!sqliteTs) return null;
+  return sqliteTs.replace(' ', 'T') + 'Z';
+}
+
+function sheetRow(row) {
+  if (!row) return null;
+  let items = [];
+  try {
+    items = JSON.parse(row.items || '[]');
+  } catch (_) {
+    items = [];
+  }
+  return {
+    day: row.day,
+    items,
+    study_hours: row.study_hours,
+    manual_hours: row.manual_hours != null ? row.manual_hours : row.study_hours,
+    timer_minutes: row.timer_minutes || 0,
+    sleep_hours: row.sleep_hours,
+    points: row.points,
+    completion: row.completion,
+    updated_at: isoUtc(row.updated_at),
+  };
+}
+
+async function computeStreak(studentId, today) {
+  const rows = await db.prepare('SELECT day, points, items FROM sheets WHERE student_id = ? AND day <= ? ORDER BY day DESC LIMIT 120').all(studentId, today);
+  const map = new Map(rows.map((r) => [r.day, r]));
+  let day = map.has(today) ? today : D.addDays(today, -1);
+  let streak = 0;
+  while (streak < 400) {
+    const r = map.get(day);
+    if (!r) break;
+    let items = [];
+    try {
+      items = JSON.parse(r.items || '[]');
+    } catch (_) {}
+    if (items.length === 0 && r.points <= 0) break;
+    streak++;
+    day = D.addDays(day, -1);
+  }
+  return streak;
+}
+
+async function rangeTotals(studentId, start, dayCount) {
+  const days = D.weekDaysOf(start).slice(0, Math.max(1, Math.min(7, dayCount)));
+  const rows = await stmt.sheetsRange.all(studentId, days[0], days[days.length - 1]);
+  const totalHours = Math.round(rows.reduce((a, r) => a + r.study_hours, 0) * 10) / 10;
+  return { points: rows.reduce((a, r) => a + r.points, 0), total_hours: totalHours, days: days.length };
+}
+
+async function weekTotals(studentId, start) {
+  const days = D.weekDaysOf(start);
+  const rows = await stmt.sheetsRange.all(studentId, days[0], days[6]);
+  const byDay = new Map(rows.map((r) => [r.day, r]));
+  const hours = days.map((d) => {
+    const r = byDay.get(d);
+    return r ? Math.round(r.study_hours * 10) / 10 : 0;
+  });
+  const totalHours = Math.round(hours.reduce((a, b) => a + b, 0) * 10) / 10;
+  const points = rows.reduce((a, r) => a + r.points, 0);
+  const savedDays = rows.length;
+  return {
+    days,
+    hours,
+    total_hours: totalHours,
+    avg_hours: savedDays ? Math.round((totalHours / 7) * 10) / 10 : 0,
+    points,
+    saved_days: savedDays,
+    short_days: rows.filter((r) => r.study_hours < D.TARGET_STUDY).length,
+  };
+}
+
+async function makeCode(prefix) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 40; attempt++) {
+    let body = '';
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) body += alphabet[bytes[i] % alphabet.length];
+    const code = `${prefix}-${body}`;
+    if (!await db.prepare('SELECT 1 FROM codes WHERE code = ?').get(code)) return code;
+  }
+  throw new Error('تعذر توليد كود فريد');
+}
+
+function codePrefix(user) {
+  if (user.role === 'admin') return 'ADM';
+  if (user.role === 'supervisor') return 'SUP';
+  if (user.role === 'leader') return 'LEAD';
+  return 'STU';
+}
+
+/* --------------------------------------------------------------------- auth */
+
+const loginAttempts = new Map(); // ip -> {count, resetAt}
+function throttle(ip) {
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || rec.resetAt < now) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+    return true;
+  }
+  rec.count++;
+  return rec.count <= 20;
+}
+
+router.post('/login', async (req, res) => {
+  const ip = req.ip || 'unknown';
+  if (!throttle(ip)) return fail(res, 429, 'محاولات كتير، استنى شوية وجرب تاني.');
+
+  const raw = String((req.body && req.body.code) || '').trim();
+  if (!raw) return fail(res, 400, 'اكتب الكود الأول.');
+
+  const row = await db.prepare(
+      `SELECT c.*, u.name, u.role, u.group_id, u.active AS user_active, g.name AS group_name
+       FROM codes c JOIN users u ON u.id = c.user_id
+       LEFT JOIN groups g ON g.id = u.group_id
+       WHERE c.code = ?`
+    )
+    .get(raw);
+
+  if (!row || !row.active) return fail(res, 401, 'الكود غير صحيح أو متوقف.');
+  if (row.max_uses > 0 && row.uses >= row.max_uses) return fail(res, 401, 'الكود ده استُخدم قبل كده ومبقاش شغال.');
+  if (!row.user_active) return fail(res, 401, 'الحساب متوقف، كلّم المشرف.');
+
+  const token = crypto.randomBytes(32).toString('hex');
+  await db.prepare("INSERT INTO sessions (token, user_id, created_at, last_seen_at) VALUES (?,?,datetime('now'),datetime('now'))").run(token, row.user_id);
+  await db.prepare("UPDATE codes SET uses = uses + 1, last_used_at = datetime('now') WHERE id = ?").run(row.id);
+
+  res.cookie(COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.COOKIE_SECURE === '1',
+    maxAge: SESSION_DAYS * 24 * 3600 * 1000,
+  });
+
+  const user = await stmt.userById.get(row.user_id);
+  res.json({ ok: true, user: publicUser(user) });
+});
+
+router.post('/logout', async (req, res) => {
+  const token = req.cookies && req.cookies[COOKIE];
+  if (token) await db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  res.clearCookie(COOKIE);
+  res.json({ ok: true });
+});
+
+router.get('/me', async (req, res) => {
+  const u = await sessionUser(req);
+  if (!u) return res.json({ user: null, config: D.configPayload() });
+  const st = await settingsOf(u.id);
+  res.json({
+    user: publicUser(u),
+    config: D.configPayload(),
+    settings: { theme: st.theme || 'light', lat: st.lat, lng: st.lng, city: st.city },
+  });
+});
+
+/* --------------------------------------------------------------------- home */
+
+router.get('/home', requireAuth, async (req, res) => {
+  const user = req.user;
+  const today = D.todayStr();
+  const payload = { today, today_label: D.arabicDate(today), user: publicUser(user), unread: [], student: null, team: null };
+
+  payload.unread = (await stmt.unread.all(user.id)).map((m) => ({
+    id: m.id,
+    body: m.body,
+    from_name: m.from_name,
+    from_role_label: D.ROLE_LABELS[m.from_role] || m.from_role,
+    pinned: !!m.pinned,
+    created_at: isoUtc(m.created_at),
+  }));
+
+  if (user.role === 'student') {
+    const start = D.weekStartOf(today);
+    const week = await weekTotals(user.id, start);
+    const todaySheet = sheetRow(await stmt.sheet.get(user.id, today));
+    const groupMates = user.group_id ? await stmt.studentsOfGroup.all(user.group_id) : [user];
+    const mateRows = [];
+    for (const s of groupMates) {
+      const w = await weekTotals(s.id, start);
+      mateRows.push({ id: s.id, name: s.name, points: w.points });
+    }
+    const ranked = mateRows
+      .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name, 'ar'))
+      .map((s, i) => ({ ...s, rank: i + 1, is_me: s.id === user.id }));
+    payload.student = {
+      week_points: week.points,
+      streak: await computeStreak(user.id, today),
+      today_completion: todaySheet ? todaySheet.completion : 0,
+      today_study: todaySheet ? todaySheet.study_hours : 0,
+      today_points: todaySheet ? todaySheet.points : 0,
+      today_saved: !!todaySheet,
+      rank: (ranked.find((r) => r.is_me) || {}).rank || null,
+      group_size: ranked.length,
+      rank_list: ranked.slice(0, 12),
+      week_hours: week.total_hours,
+      day: await buildDay(user, today),
+    };
+  } else {
+    const students = await visibleStudents(user, 'all');
+    const start = D.weekStartOf(today);
+    const rows = await Promise.all(students.map(async (s) => {
+      const sheet = sheetRow(await stmt.sheet.get(s.id, today));
+      const week = await weekTotals(s.id, start);
+      return {
+        id: s.id,
+        name: s.name,
+        group_id: s.group_id,
+        group_name: s.group_name,
+        today_study: sheet ? sheet.study_hours : 0,
+        today_points: sheet ? sheet.points : 0,
+        today_completion: sheet ? sheet.completion : 0,
+        saved_today: !!sheet,
+        week_points: week.points,
+        week_hours: week.total_hours,
+        short_days: week.short_days,
+      };
+    }));
+    const groupList = [];
+    for (const g of (await stmt.groups.all()).filter((x) => user.role !== 'leader' || x.id === user.group_id)) {
+      {
+        const inGroup = rows.filter((r) => r.group_id === g.id);
+        const leader = await stmt.leaderOfGroup.get(g.id);
+        groupList.push({
+          id: g.id,
+          name: g.name,
+          grade: g.grade,
+          leader_name: leader ? leader.name : '—',
+          students: inGroup.length,
+          avg_points: inGroup.length ? Math.round(inGroup.reduce((a, r) => a + r.week_points, 0) / inGroup.length) : 0,
+          avg_study_today: inGroup.length
+            ? Math.round((inGroup.reduce((a, r) => a + r.today_study, 0) / inGroup.length) * 10) / 10
+            : 0,
+          short_today: inGroup.filter((r) => r.saved_today && r.today_study < D.TARGET_STUDY).length,
+          missing_today: inGroup.filter((r) => !r.saved_today).length,
+        });
+      }
+    }
+
+    payload.team = {
+      students: rows.sort((a, b) => b.week_points - a.week_points),
+      groups: groupList,
+      total_students: rows.length,
+      saved_today: rows.filter((r) => r.saved_today).length,
+      short_today: rows.filter((r) => r.saved_today && r.today_study < D.TARGET_STUDY).length,
+      avg_week_points: rows.length ? Math.round(rows.reduce((a, r) => a + r.week_points, 0) / rows.length) : 0,
+    };
+  }
+
+  res.json(payload);
+});
+
+/* -------------------------------------------------------------------- sheet */
+
+router.get('/sheet', requireAuth, async (req, res) => {
+  const user = req.user;
+  const today = D.todayStr();
+  const date = D.isValidDay(req.query.date) ? req.query.date : today;
+  let student = user;
+  if (req.query.student_id) {
+    const target = await stmt.userById.get(Number(req.query.student_id));
+    if (!canSeeStudent(user, target)) return fail(res, 403, 'مالكش صلاحية تشوف ورقة الطالب ده.');
+    student = target;
+  } else if (user.role !== 'student') {
+    // القائد/المشرف من غير تحديد طالب: أول طالب متاح
+    const list = await visibleStudents(user, 'all');
+    if (!list.length) return fail(res, 404, 'مفيش طلاب متاحين.');
+    student = list[0];
+  }
+  const sheet = sheetRow(await stmt.sheet.get(student.id, date));
+  res.json({
+    date,
+    date_label: D.arabicDate(date),
+    today,
+    student: publicUser(student),
+    editable: true,
+    sheet,
+    students: user.role === 'student' ? [] : (await visibleStudents(user, 'all')).map(publicUser),
+  });
+});
+
+router.post('/sheet', requireAuth, async (req, res) => {
+  const user = req.user;
+  const today = D.todayStr();
+  const body = req.body || {};
+  const date = D.isValidDay(body.date) ? body.date : today;
+
+  if (date > today) return fail(res, 400, 'مينفعش تسجل ورقة في المستقبل.');
+  const window = user.role === 'student' ? 7 : 30;
+  if (date < D.addDays(today, -window)) return fail(res, 400, `مينفعش تعدّل ورقة أقدم من ${window} يوم.`);
+
+  let student = user;
+  if (body.student_id && Number(body.student_id) !== user.id) {
+    const target = await stmt.userById.get(Number(body.student_id));
+    if (!canSeeStudent(user, target)) return fail(res, 403, 'مالكش صلاحية تعدّل ورقة الطالب ده.');
+    if (user.role === 'student') return fail(res, 403, 'الطالب بيسجل ورقته هو بس.');
+    student = target;
+  }
+  if (student.role !== 'student') return fail(res, 400, 'الورقة بتتسجل للطلاب بس.');
+
+  const items = Array.isArray(body.items) ? body.items.filter((k) => D.ITEM_KEYS.has(k)) : [];
+  const manual = Math.max(0, Math.min(24, Number(body.study_hours) || 0));
+  const sleep = Math.max(0, Math.min(24, Number(body.sleep_hours) || 0));
+  const timerMinutes = (await db.prepare('SELECT COALESCE(SUM(minutes),0) AS m FROM study_sessions WHERE student_id = ? AND day = ?').get(student.id, date)).m;
+  const study = Math.round((manual + timerMinutes / 60) * 10) / 10;
+  const calc = D.computeSheet(items, study, sleep);
+
+  await db.prepare(
+    `INSERT INTO sheets (student_id, day, items, study_hours, manual_hours, timer_minutes, sleep_hours, points, completion, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))
+     ON CONFLICT (student_id, day) DO UPDATE SET
+       items = excluded.items, study_hours = excluded.study_hours, manual_hours = excluded.manual_hours,
+       timer_minutes = excluded.timer_minutes, sleep_hours = excluded.sleep_hours,
+       points = excluded.points, completion = excluded.completion, updated_at = datetime('now')`
+  ).run(student.id, date, JSON.stringify(items), study, manual, timerMinutes, sleep, calc.points, calc.completion);
+
+  res.json({
+    ok: true,
+    date,
+    student: publicUser(student),
+    sheet: sheetRow(await stmt.sheet.get(student.id, date)),
+    calc,
+  });
+});
+
+/* ------------------------------------------------------------------- weekly */
+
+async function buildWeekly(user, weekOffset, groupFilter, gradeFilter) {
+  const today = D.todayStr();
+  const baseStart = D.weekStartOf(today);
+  const start = D.addDays(baseStart, weekOffset * 7);
+  const end = D.addDays(start, 6);
+  const prevStart = D.addDays(start, -7);
+
+  // لو بنعرض الأسبوع الحالي، بنقارن نفس عدد الأيام المنقضية من الأسبوع اللي فات
+  const isCurrentWeek = start === baseStart;
+  const elapsedDays = isCurrentWeek ? ((D.parseDay(today).getUTCDay() + 1) % 7) + 1 : 7;
+  const partial = isCurrentWeek && elapsedDays < 7;
+
+  const students = await visibleStudents(user, groupFilter, gradeFilter);
+  const rows = await Promise.all(students.map(async (s) => {
+    const cur = await weekTotals(s.id, start);
+    const prev = await rangeTotals(s.id, prevStart, elapsedDays);
+    return {
+      student_id: s.id,
+      name: s.name,
+      group_id: s.group_id,
+      group_name: s.group_name,
+      grade: ((await stmt.groupById.get(s.group_id)) || {}).grade || null,
+      hours: cur.hours,
+      total_hours: cur.total_hours,
+      avg_hours: cur.avg_hours,
+      points: cur.points,
+      saved_days: cur.saved_days,
+      short_days: cur.short_days,
+      prev_points: prev.points,
+      prev_total_hours: prev.total_hours,
+      delta_points: cur.points - prev.points,
+      delta_hours: Math.round((cur.total_hours - prev.total_hours) * 10) / 10,
+      streak: await computeStreak(s.id, today),
+    };
+  }));
+
+  // الترتيب جوه كل مجموعة حسب النقاط
+  const byGroup = new Map();
+  for (const r of rows) {
+    if (!byGroup.has(r.group_id)) byGroup.set(r.group_id, []);
+    byGroup.get(r.group_id).push(r);
+  }
+  for (const list of byGroup.values()) {
+    list.sort((a, b) => b.points - a.points || b.total_hours - a.total_hours || a.name.localeCompare(b.name, 'ar'));
+    list.forEach((r, i) => {
+      r.group_rank = i + 1;
+    });
+  }
+
+  const groups = (await stmt.groups.all())
+    .filter((g) => user.role !== 'leader' || g.id === user.group_id)
+    .filter((g) => !groupFilter || groupFilter === 'all' || Number(groupFilter) === g.id)
+    .filter((g) => !gradeFilter || gradeFilter === 'all' || g.grade === gradeFilter)
+    .map((g) => ({ id: g.id, name: g.name, grade: g.grade }));
+
+  const days = D.weekDaysOf(start).map((d) => ({ day: d, label: D.weekdayOf(d), short: D.shortDate(d) }));
+
+  return {
+    week_start: start,
+    week_end: end,
+    week_label: `${D.arabicDate(start, false)} — ${D.arabicDate(end, false)}`,
+    week_offset: weekOffset,
+    days,
+    groups,
+    rows: rows.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name, 'ar')),
+    totals: {
+      students: rows.length,
+      total_hours: Math.round(rows.reduce((a, r) => a + r.total_hours, 0) * 10) / 10,
+      avg_hours: rows.length ? Math.round((rows.reduce((a, r) => a + r.avg_hours, 0) / rows.length) * 10) / 10 : 0,
+      points: rows.reduce((a, r) => a + r.points, 0),
+      delta_points: rows.reduce((a, r) => a + r.delta_points, 0),
+    },
+    can_filter_group: user.role === 'supervisor' || user.role === 'admin',
+    grade_filter: gradeFilter || 'all',
+    grades: await gradesList(),
+    partial,
+    elapsed_days: elapsedDays,
+    compare_note: partial
+      ? `مقارنة بنفس الأيام: ${elapsedDays} أيام من الأسبوع ده مقابل نفس ${elapsedDays} أيام من الأسبوع اللي فات`
+      : 'مقارنة أسبوع كامل بأسبوع كامل',
+  };
+}
+
+router.get('/weekly', requireAuth, async (req, res) => {
+  const offset = Math.max(-52, Math.min(2, Number(req.query.week_offset) || 0));
+  const group = req.query.group || 'all';
+  const grade = req.query.grade || 'all';
+  res.json(await buildWeekly(req.user, offset, group, grade));
+});
+
+router.get('/weekly.csv', requireAuth, async (req, res) => {
+  const offset = Math.max(-52, Math.min(2, Number(req.query.week_offset) || 0));
+  const group = req.query.group || 'all';
+  const grade = req.query.grade || 'all';
+  const data = await buildWeekly(req.user, offset, group, grade);
+
+  const esc = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const cmpLabel = data.partial ? ` (نفس ${data.elapsed_days} أيام)` : ' (أسبوع كامل)';
+  const head = ['#', 'الطالب', 'المجموعة', 'الصف', ...data.days.map((d) => `${d.label} ${d.short}`), 'إجمالي الساعات', 'المتوسط اليومي', 'النقاط', 'الفرق في النقاط' + cmpLabel, 'الفرق في الساعات' + cmpLabel, 'ترتيب المجموعة'];
+  const lines = [head.map(esc).join(',')];
+  data.rows.forEach((r, i) => {
+    lines.push(
+      [
+        i + 1,
+        r.name,
+        r.group_name || '',
+        r.grade || '',
+        ...r.hours,
+        r.total_hours,
+        r.avg_hours,
+        r.points,
+        r.delta_points,
+        r.delta_hours,
+        r.group_rank,
+      ]
+        .map(esc)
+        .join(',')
+    );
+  });
+  lines.push(['', 'الإجمالي', '', '', ...data.days.map(() => ''), data.totals.total_hours, data.totals.avg_hours, data.totals.points, data.totals.delta_points, '', ''].map(esc).join(','));
+
+  const csv = '\uFEFF' + lines.join('\r\n');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="weekly-report-${data.week_start}.csv"`);
+  res.send(csv);
+});
+
+/* ------------------------------------------------------------------- people */
+
+async function recipientsFor(user) {
+  const out = [];
+  const add = (u) => {
+    if (!u || u.id === user.id || !u.active) return;
+    if (!out.some((o) => o.id === u.id)) out.push(u);
+  };
+  if (user.role === 'student') {
+    if (user.group_id) add(await stmt.leaderOfGroup.get(user.group_id));
+  } else if (user.role === 'leader') {
+    if (user.group_id) (await stmt.studentsOfGroup.all(user.group_id)).forEach(add);
+    (await stmt.supervisors.all()).forEach(add);
+  } else if (user.role === 'supervisor') {
+    (await stmt.allStudents.all()).forEach(add);
+    (await db.prepare("SELECT u.*, g.name AS group_name FROM users u LEFT JOIN groups g ON g.id=u.group_id WHERE u.role='leader' AND u.active=1 ORDER BY u.name").all()).forEach(add);
+    (await db.prepare("SELECT u.* FROM users u WHERE u.role='admin' AND u.active=1").all()).forEach(add);
+  } else {
+    (await db.prepare('SELECT u.*, g.name AS group_name FROM users u LEFT JOIN groups g ON g.id=u.group_id WHERE u.active=1 ORDER BY u.role, u.name').all()).forEach(add);
+  }
+  return out.map(publicUser);
+}
+
+router.get('/people', requireAuth, async (req, res) => {
+  res.json({ people: await recipientsFor(req.user) });
+});
+
+function canMessage(user, target) {
+  if (!target || target.id === user.id) return false;
+  if (user.role === 'student') {
+    return target.role === 'leader' && target.group_id === user.group_id;
+  }
+  if (user.role === 'leader') {
+    if (target.role === 'supervisor') return true;
+    return target.role === 'student' && target.group_id === user.group_id;
+  }
+  if (user.role === 'supervisor') {
+    return ['student', 'leader', 'admin'].includes(target.role);
+  }
+  return true;
+}
+
+/* ----------------------------------------------------------------- messages */
+
+router.get('/messages', requireAuth, async (req, res) => {
+  const user = req.user;
+  const inbox = (await db.prepare(
+      `SELECT m.*, u.name AS from_name, u.role AS from_role, g.name AS from_group
+       FROM messages m JOIN users u ON u.id = m.from_id
+       LEFT JOIN groups g ON g.id = u.group_id
+       WHERE m.to_id = ? ORDER BY m.created_at DESC LIMIT 200`
+    )
+    .all(user.id))
+    .map((m) => ({
+      id: m.id,
+      body: m.body,
+      from_name: m.from_name,
+      from_role_label: D.ROLE_LABELS[m.from_role] || m.from_role,
+      from_group: m.from_group,
+      pinned: !!m.pinned,
+      created_at: isoUtc(m.created_at),
+      read_at: isoUtc(m.read_at),
+    }));
+  const sent = (await db.prepare(
+      `SELECT m.*, u.name AS to_name, u.role AS to_role
+       FROM messages m JOIN users u ON u.id = m.to_id
+       WHERE m.from_id = ? ORDER BY m.created_at DESC LIMIT 200`
+    )
+    .all(user.id))
+    .map((m) => ({
+      id: m.id,
+      body: m.body,
+      to_name: m.to_name,
+      to_role_label: D.ROLE_LABELS[m.to_role] || m.to_role,
+      created_at: isoUtc(m.created_at),
+      read_at: isoUtc(m.read_at),
+    }));
+  res.json({ inbox, sent, people: await recipientsFor(user) });
+});
+
+router.post('/messages', requireAuth, async (req, res) => {
+  const user = req.user;
+  const toId = Number((req.body || {}).to_id);
+  const body = String((req.body || {}).body || '').trim();
+  if (!body) return fail(res, 400, 'اكتب نص الرسالة.');
+  if (body.length > 2000) return fail(res, 400, 'الرسالة طويلة أوي.');
+  const target = await stmt.userById.get(toId);
+  if (!target) return fail(res, 404, 'المستلم مش موجود.');
+  if (!canMessage(user, target)) return fail(res, 403, 'مالكش صلاحية تبعت للشخص ده.');
+
+  const pinned = user.role === 'supervisor' && target.role === 'student' ? 1 : 0;
+  const info = await db.prepare("INSERT INTO messages (from_id, to_id, body, pinned, created_at) VALUES (?,?,?,?,datetime('now'))")
+    .run(user.id, target.id, body, pinned);
+  res.json({ ok: true, id: info.lastInsertRowid, pinned: !!pinned });
+});
+
+router.post('/messages/read', requireAuth, async (req, res) => {
+  const ids = Array.isArray((req.body || {}).ids) ? req.body.ids.map(Number).filter(Boolean) : [];
+  if (!ids.length) return res.json({ ok: true, updated: 0 });
+  const stmtRead = await db.prepare("UPDATE messages SET read_at = datetime('now') WHERE id = ? AND to_id = ? AND read_at IS NULL");
+  let updated = 0;
+  for (const id of ids) updated += stmtRead.run(id, req.user.id).changes;
+  res.json({ ok: true, updated });
+});
+
+/* -------------------------------------------------------------------- group */
+
+router.get('/group', requireAuth, async (req, res) => {
+  const user = req.user;
+  const today = D.todayStr();
+  const start = D.weekStartOf(today);
+  const students = await Promise.all((await visibleStudents(user, 'all')).map(async (s) => {
+    const sheet = sheetRow(await stmt.sheet.get(s.id, today));
+    const week = await weekTotals(s.id, start);
+    return {
+      ...publicUser(s),
+      today_study: sheet ? sheet.study_hours : 0,
+      today_points: sheet ? sheet.points : 0,
+      today_completion: sheet ? sheet.completion : 0,
+      saved_today: !!sheet,
+      week_points: week.points,
+      week_hours: week.total_hours,
+      short_days: week.short_days,
+      streak: await computeStreak(s.id, today),
+    };
+  }));
+  const groups = [];
+  for (const g of (await stmt.groups.all()).filter((x) => user.role !== 'leader' || x.id === user.group_id)) {
+      const inGroup = students.filter((s) => s.group_id === g.id);
+      const leader = await stmt.leaderOfGroup.get(g.id);
+      groups.push({
+        id: g.id,
+        name: g.name,
+        grade: g.grade,
+        leader_name: leader ? leader.name : null,
+        students: inGroup.length,
+        avg_week_points: inGroup.length ? Math.round(inGroup.reduce((a, s) => a + s.week_points, 0) / inGroup.length) : 0,
+        avg_study_today: inGroup.length
+          ? Math.round((inGroup.reduce((a, s) => a + s.today_study, 0) / inGroup.length) * 10) / 10
+          : 0,
+      });
+  }
+  res.json({ today, today_label: D.arabicDate(today), students, groups, grades: await gradesList(), people: await recipientsFor(user) });
+});
+
+/* -------------------------------------------------------------------- codes */
+
+// قائد المجموعة والمشرف العام بيعملوا أكواد لأي حد (ما عدا حسابات الأدمن)
+function canCreateCodeFor(user, target) {
+  if (!target) return false;
+  if (user.role === 'admin') return true;
+  if (user.role === 'supervisor' || user.role === 'leader') return target.role !== 'admin';
+  return false;
+}
+
+async function codeRows(user) {
+  const rows = (await db.prepare(
+      `SELECT c.*, u.name, u.role, u.group_id, g.name AS group_name, cb.name AS created_by_name
+       FROM codes c JOIN users u ON u.id = c.user_id
+       LEFT JOIN groups g ON g.id = u.group_id
+       LEFT JOIN users cb ON cb.id = c.created_by
+       ORDER BY c.created_at DESC, c.id DESC`
+    )
+    .all())
+    .filter((c) => {
+      if (user.role === 'admin') return true;
+      if (user.role === 'supervisor' || user.role === 'leader') return c.role !== 'admin';
+      return false;
+    });
+  return rows.map((c) => ({
+    id: c.id,
+    code: c.code,
+    person: c.name,
+    role: c.role,
+    role_label: D.ROLE_LABELS[c.role] || c.role,
+    group_id: c.group_id,
+    group_name: c.group_name,
+    max_uses: c.max_uses,
+    uses: c.uses,
+    reusable: c.max_uses === 0,
+    active: !!c.active,
+    remaining: c.max_uses === 0 ? null : Math.max(0, c.max_uses - c.uses),
+    created_by_name: c.created_by_name,
+    created_at: isoUtc(c.created_at),
+    last_used_at: isoUtc(c.last_used_at),
+  }));
+}
+
+router.get('/codes', requireAuth, async (req, res) => {
+  const user = req.user;
+  if (user.role === 'student') return fail(res, 403, 'مالكش صلاحية.');
+  const people = await db.prepare(
+      `SELECT u.*, g.name AS group_name FROM users u LEFT JOIN groups g ON g.id=u.group_id
+       WHERE u.active=1 AND (u.role <> 'admin' OR ? = 1) ORDER BY u.role, u.name`
+    )
+    .all(user.role === 'admin' ? 1 : 0);
+  people.sort((a, b) => String(a.role).localeCompare(String(b.role)) || byArabicName(a, b));
+  res.json({
+    codes: await codeRows(user),
+    people: people.map(publicUser),
+    groups: await stmt.groups.all(),
+    can_manage_people: user.role === 'admin' || user.role === 'supervisor',
+    can_add_students: isStaff(user),
+  });
+});
+
+router.post('/codes', requireAuth, async (req, res) => {
+  const user = req.user;
+  if (user.role === 'student') return fail(res, 403, 'مالكش صلاحية.');
+  const body = req.body || {};
+  const target = await stmt.userById.get(Number(body.user_id));
+  if (!target) return fail(res, 404, 'اختار الشخص الأول.');
+  if (!canCreateCodeFor(user, target)) return fail(res, 403, 'مالكش صلاحية تعمل كود للشخص ده.');
+
+  const reusable = body.reusable !== false;
+  const maxUses = reusable ? 0 : Math.max(1, Math.min(100, Number(body.max_uses) || 1));
+  const custom = String(body.code || '').trim();
+  let code;
+  if (custom) {
+    if (!/^[A-Za-z0-9_-]{4,32}$/.test(custom)) return fail(res, 400, 'الكود لازم حروف وأرقام إنجليزي من 4 لـ 32 حرف.');
+    if (await db.prepare('SELECT 1 FROM codes WHERE code = ?').get(custom)) return fail(res, 400, 'الكود ده موجود بالفعل.');
+    code = custom;
+  } else {
+    code = await makeCode(codePrefix(target));
+  }
+  const info = await db.prepare('INSERT INTO codes (code, user_id, max_uses, created_by) VALUES (?,?,?,?)')
+    .run(code, target.id, maxUses, user.id);
+  res.json({ ok: true, id: info.lastInsertRowid, code, person: target.name, reusable, max_uses: maxUses });
+});
+
+router.post('/codes/:id/toggle', requireAuth, async (req, res) => {
+  const user = req.user;
+  const row = await db.prepare('SELECT * FROM codes WHERE id = ?').get(Number(req.params.id));
+  if (!row) return fail(res, 404, 'الكود مش موجود.');
+  const target = await stmt.userById.get(row.user_id);
+  if (!canCreateCodeFor(user, target)) return fail(res, 403, 'مالكش صلاحية.');
+  await db.prepare('UPDATE codes SET active = ? WHERE id = ?').run(row.active ? 0 : 1, row.id);
+  res.json({ ok: true, active: !row.active });
+});
+
+router.delete('/codes/:id', requireAuth, async (req, res) => {
+  const user = req.user;
+  const row = await db.prepare('SELECT * FROM codes WHERE id = ?').get(Number(req.params.id));
+  if (!row) return fail(res, 404, 'الكود مش موجود.');
+  const target = await stmt.userById.get(row.user_id);
+  if (!canCreateCodeFor(user, target)) return fail(res, 403, 'مالكش صلاحية.');
+  await db.prepare('DELETE FROM codes WHERE id = ?').run(row.id);
+  res.json({ ok: true });
+});
+
+/* ------------------------------------------------------------------- people */
+
+router.post('/students', requireAuth, async (req, res) => {
+  const user = req.user;
+  if (!isStaff(user)) return fail(res, 403, 'مالكش صلاحية.');
+  const body = req.body || {};
+  const name = String(body.name || '').trim();
+  if (name.length < 3) return fail(res, 400, 'اكتب اسم الطالب كامل.');
+  const groupId = Number(body.group_id) || user.group_id;
+  if (!groupId) return fail(res, 400, 'اختار المجموعة.');
+  if (!await stmt.groupById.get(groupId)) return fail(res, 400, 'المجموعة مش موجودة.');
+  const stage = String(body.stage || '').trim() || null;
+  const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, created_at) VALUES (?, 'student', ?, ?, datetime('now'))")
+    .run(name, groupId, stage);
+  const studentId = info.lastInsertRowid;
+  const reusable = body.reusable !== false;
+  const code = await makeCode('STU');
+  await db.prepare('INSERT INTO codes (code, user_id, max_uses, created_by) VALUES (?,?,?,?)').run(
+    code,
+    studentId,
+    reusable ? 0 : Math.max(1, Number(body.max_uses) || 1),
+    user.id
+  );
+  res.json({ ok: true, student: publicUser(await stmt.userById.get(studentId)), code, reusable });
+});
+
+router.post('/people', requireAuth, async (req, res) => {
+  const user = req.user;
+  if (!['admin', 'supervisor'].includes(user.role)) return fail(res, 403, 'الأدمن والمشرف العام بس اللي بيضيفوا الناس بالاسم.');
+  const body = req.body || {};
+  const name = String(body.name || '').trim();
+  const role = String(body.role || '');
+  if (name.length < 3) return fail(res, 400, 'اكتب الاسم كامل.');
+  const allowed = user.role === 'admin' ? ['leader', 'supervisor', 'admin', 'student'] : ['leader', 'student'];
+  if (!allowed.includes(role)) return fail(res, 400, 'الدور غير صحيح أو مالكش صلاحية عليه.');
+  const groupId = body.group_id ? Number(body.group_id) : null;
+  if (role === 'leader' && !groupId) return fail(res, 400, 'قائد المجموعة لازم يكون له مجموعة.');
+  const stage = String(body.stage || '').trim() || null;
+  const info = await db.prepare("INSERT INTO users (name, role, group_id, stage, created_at) VALUES (?,?,?,?,datetime('now'))").run(name, role, groupId, stage);
+  const person = await stmt.userById.get(info.lastInsertRowid);
+  let code = null;
+  if (body.with_code !== false) {
+    code = await makeCode(codePrefix(person));
+    await db.prepare('INSERT INTO codes (code, user_id, max_uses, created_by) VALUES (?,?,?,?)').run(code, person.id, 0, user.id);
+  }
+  res.json({ ok: true, person: publicUser(person), code });
+});
+
+router.post('/groups', requireAuth, async (req, res) => {
+  if (req.user.role !== 'admin') return fail(res, 403, 'الأدمن بس.');
+  const body = req.body || {};
+  const name = String(body.name || '').trim();
+  if (name.length < 2) return fail(res, 400, 'اكتب اسم المجموعة.');
+  const grade = String(body.grade || '').trim() || null;
+  const info = await db.prepare("INSERT INTO groups (name, grade, created_at) VALUES (?,?,datetime('now'))").run(name, grade);
+  res.json({ ok: true, group: { id: info.lastInsertRowid, name, grade } });
+});
+
+router.patch('/users/:id', requireAuth, async (req, res) => {
+  const user = req.user;
+  const target = await stmt.userById.get(Number(req.params.id));
+  if (!target) return fail(res, 404, 'الشخص مش موجود.');
+  const body = req.body || {};
+  const adminOnly = body.role !== undefined || body.group_id !== undefined || body.active !== undefined;
+  if (adminOnly && user.role !== 'admin') return fail(res, 403, 'الأدمن بس.');
+  if (!adminOnly && !canCreateCodeFor(user, target)) return fail(res, 403, 'مالكش صلاحية.');
+
+  const name = body.name !== undefined ? String(body.name).trim() : target.name;
+  const stage = body.stage !== undefined ? String(body.stage).trim() || null : target.stage;
+  const groupId = body.group_id !== undefined ? (body.group_id ? Number(body.group_id) : null) : target.group_id;
+  const active = body.active !== undefined ? (body.active ? 1 : 0) : target.active;
+  const role = body.role !== undefined ? String(body.role) : target.role;
+  if (!['student', 'leader', 'supervisor', 'admin'].includes(role)) return fail(res, 400, 'الدور غير صحيح.');
+
+  await db.prepare('UPDATE users SET name = ?, stage = ?, group_id = ?, active = ?, role = ? WHERE id = ?').run(
+    name,
+    stage,
+    groupId,
+    active,
+    role,
+    target.id
+  );
+  if (!active) await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+  res.json({ ok: true, person: publicUser(await stmt.userById.get(target.id)) });
+});
+
+
+/* -------------------------------------------------------------- يوم الطالب */
+
+const DEFAULT_LOCATION = { lat: 30.0444, lng: 31.2357, city: 'القاهرة' };
+
+async function settingsOf(userId) {
+  const row = await db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId);
+  return row || { user_id: userId, lat: null, lng: null, city: null, theme: 'light' };
+}
+
+async function subjectsList() {
+  return await db.prepare("SELECT * FROM subjects WHERE active = 1 ORDER BY CASE kind WHEN 'religious' THEN 0 ELSE 1 END, sort, id").all();
+}
+
+async function subjectProgress(studentId, weekStart) {
+  const days = D.weekDaysOf(weekStart);
+  const rows = await db.prepare('SELECT subject_id, SUM(minutes) AS m FROM subject_logs WHERE student_id = ? AND day BETWEEN ? AND ? GROUP BY subject_id')
+    .all(studentId, days[0], days[6]);
+  const map = new Map(rows.map((r) => [r.subject_id, r.m]));
+  return (await subjectsList()).map((s) => {
+    const minutes = map.get(s.id) || 0;
+    const target = s.weekly_target_minutes || 0;
+    return {
+      id: s.id,
+      name: s.name,
+      kind: s.kind,
+      minutes,
+      target,
+      pct: target ? Math.min(100, Math.round((minutes / target) * 100)) : 0,
+    };
+  });
+}
+
+async function timerState(studentId, day) {
+  const open = await db.prepare('SELECT * FROM study_sessions WHERE student_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1')
+    .get(studentId);
+  const total = (await db.prepare('SELECT COALESCE(SUM(minutes),0) AS m FROM study_sessions WHERE student_id = ? AND day = ?').get(studentId, day)).m;
+  return {
+    running: !!open,
+    started_at: open ? isoUtc(open.started_at) : null,
+    subject_id: open ? open.subject_id : null,
+    session_id: open ? open.id : null,
+    minutes_today: total,
+    minutes_open: open ? Math.max(0, Math.round((Date.now() - Date.parse(open.started_at + 'Z')) / 60000)) : 0,
+  };
+}
+
+async function recalcSheet(studentId, day) {
+  const row = await stmt.sheet.get(studentId, day);
+  if (!row) return null;
+  let items = [];
+  try {
+    items = JSON.parse(row.items || '[]');
+  } catch (_) {}
+  const timer = (await db.prepare('SELECT COALESCE(SUM(minutes),0) AS m FROM study_sessions WHERE student_id = ? AND day = ?').get(studentId, day)).m;
+  const manual = row.manual_hours != null ? row.manual_hours : row.study_hours;
+  const total = Math.round((manual + timer / 60) * 10) / 10;
+  const calc = D.computeSheet(items, total, row.sleep_hours);
+  await db.prepare(
+    `UPDATE sheets SET manual_hours = ?, timer_minutes = ?, study_hours = ?, points = ?, completion = ?, updated_at = datetime('now')
+     WHERE student_id = ? AND day = ?`
+  ).run(manual, timer, total, calc.points, calc.completion, studentId, day);
+  return { manual, timer, total, calc };
+}
+
+async function addSubjectMinutes(studentId, day, subjectId, minutes) {
+  if (!subjectId) return;
+  const m = Math.max(1, Math.min(600, Math.round(minutes)));
+  await db.prepare(
+    `INSERT INTO subject_logs (student_id, day, subject_id, minutes) VALUES (?,?,?,?)
+     ON CONFLICT (student_id, day, subject_id) DO UPDATE SET minutes = subject_logs.minutes + excluded.minutes`
+  ).run(studentId, day, subjectId, m);
+}
+
+async function buildDay(student, date, now = new Date()) {
+  const today = D.todayStr();
+  const settings = await settingsOf(student.id);
+  const lat = settings.lat || DEFAULT_LOCATION.lat;
+  const lng = settings.lng || DEFAULT_LOCATION.lng;
+
+  const prayer = dayPrayers(date, lat, lng, D.TZ, now);
+  const logs = await db.prepare('SELECT prayer, place FROM prayer_logs WHERE student_id = ? AND day = ?').all(student.id, date);
+  const logMap = new Map(logs.map((l) => [l.prayer, l.place]));
+  prayer.times = prayer.times.map((t) => ({ ...t, place: logMap.get(t.key) || null }));
+  prayer.is_today = date === today;
+  prayer.location = { city: settings.city || DEFAULT_LOCATION.city, lat, lng, custom: !!(settings.lat && settings.lng) };
+  prayer.logged_count = logs.length;
+  prayer.mosque_count = logs.filter((l) => l.place === 'mosque').length;
+  if (!prayer.is_today) prayer.next = null;
+
+  const counts = await db.prepare('SELECT adhkar, count FROM adhkar_logs WHERE student_id = ? AND day = ?').all(student.id, date);
+  const countMap = new Map(counts.map((c) => [c.adhkar, c.count]));
+  const adhkar = D.ADHKAR.map((a) => ({ ...a, count: countMap.get(a.key) || 0, done: (countMap.get(a.key) || 0) >= a.target }));
+
+  const review = (await db.prepare(
+      `SELECT r.*, s.name AS subject_name FROM review_items r
+       LEFT JOIN subjects s ON s.id = r.subject_id
+       WHERE r.student_id = ? ORDER BY (r.status = 'open') DESC, r.id DESC LIMIT 40`
+    )
+    .all(student.id))
+    .map((r) => ({ id: r.id, title: r.title, subject_name: r.subject_name, note: r.note, status: r.status, created_at: isoUtc(r.created_at) }));
+
+  const sheet = sheetRow(await stmt.sheet.get(student.id, date));
+  const timer = await timerState(student.id, date);
+  const totalStudy = Math.round(((sheet ? sheet.manual_hours || 0 : 0) + timer.minutes_today / 60) * 10) / 10;
+
+  return {
+    date,
+    date_label: D.arabicDate(date),
+    is_today: date === today,
+    prayer,
+    timer: { ...timer, total_study_hours: totalStudy },
+    adhkar,
+    subjects: await subjectProgress(student.id, D.weekStartOf(date)),
+    review,
+    sheet: sheet ? { ...sheet, manual_hours: sheet.manual_hours, timer_minutes: sheet.timer_minutes, study_hours: totalStudy } : null,
+    theme: settings.theme || 'light',
+  };
+}
+
+async function dayTarget(req) {
+  const user = req.user;
+  if (req.query.student_id && Number(req.query.student_id) !== user.id) {
+    const target = await stmt.userById.get(Number(req.query.student_id));
+    if (!canSeeStudent(user, target)) return null;
+    return target;
+  }
+  return user;
+}
+
+router.get('/day', requireAuth, async (req, res) => {
+  const student = await dayTarget(req);
+  if (!student) return fail(res, 403, 'مالكش صلاحية.');
+  const date = D.isValidDay(req.query.date) ? req.query.date : D.todayStr();
+  res.json(await buildDay(student, date));
+});
+
+/* ------------------------------------------------------------------ مؤقّت */
+
+router.post('/timer/start', requireAuth, async (req, res) => {
+  if (req.user.role !== 'student') return fail(res, 403, 'المؤقّت للطلبة.');
+  const today = D.todayStr();
+  const open = await db.prepare('SELECT * FROM study_sessions WHERE student_id = ? AND ended_at IS NULL').get(req.user.id);
+  if (open) return res.json({ ok: true, already: true, timer: await timerState(req.user.id, today) });
+  const subjectId = Number((req.body || {}).subject_id) || null;
+  await db.prepare("INSERT INTO study_sessions (student_id, day, subject_id, started_at, source) VALUES (?,?,?,datetime('now'),'timer')").run(
+    req.user.id,
+    today,
+    subjectId
+  );
+  res.json({ ok: true, timer: await timerState(req.user.id, today) });
+});
+
+router.post('/timer/stop', requireAuth, async (req, res) => {
+  if (req.user.role !== 'student') return fail(res, 403, 'المؤقّت للطلبة.');
+  const today = D.todayStr();
+  const open = await db.prepare('SELECT * FROM study_sessions WHERE student_id = ? AND ended_at IS NULL').get(req.user.id);
+  if (!open) return fail(res, 400, 'مفيش مؤقّت شغال.');
+  const minutes = Math.max(1, Math.round((Date.now() - Date.parse(open.started_at + 'Z')) / 60000));
+  const subjectId = Number((req.body || {}).subject_id) || open.subject_id;
+  await db.prepare("UPDATE study_sessions SET ended_at = datetime('now'), minutes = ?, subject_id = ? WHERE id = ?").run(minutes, subjectId, open.id);
+  await addSubjectMinutes(req.user.id, open.day, subjectId, minutes);
+  const recalc = await recalcSheet(req.user.id, open.day);
+  res.json({ ok: true, minutes, timer: await timerState(req.user.id, today), sheet: recalc });
+});
+
+router.post('/timer/discard', requireAuth, async (req, res) => {
+  const open = await db.prepare('SELECT * FROM study_sessions WHERE student_id = ? AND ended_at IS NULL').get(req.user.id);
+  if (!open) return res.json({ ok: true });
+  await db.prepare("DELETE FROM study_sessions WHERE id = ?").run(open.id);
+  res.json({ ok: true, timer: await timerState(req.user.id, D.todayStr()) });
+});
+
+router.post('/subjects/:id/minutes', requireAuth, async (req, res) => {
+  if (req.user.role !== 'student') return fail(res, 403, 'ده للطلبة.');
+  const subject = await db.prepare('SELECT * FROM subjects WHERE id = ? AND active = 1').get(Number(req.params.id));
+  if (!subject) return fail(res, 404, 'المادة مش موجودة.');
+  const minutes = Math.max(1, Math.min(600, Number((req.body || {}).minutes) || 0));
+  const today = D.todayStr();
+  await addSubjectMinutes(req.user.id, today, subject.id, minutes);
+  await db.prepare("INSERT INTO study_sessions (student_id, day, subject_id, started_at, ended_at, minutes, source) VALUES (?,?,?,datetime('now'),datetime('now'),?,'manual')").run(
+    req.user.id,
+    today,
+    subject.id,
+    minutes
+  );
+  await recalcSheet(req.user.id, today);
+  res.json({ ok: true, day: await buildDay(req.user, today) });
+});
+
+/* ------------------------------------------------------------------ صلاة */
+
+router.post('/prayer', requireAuth, async (req, res) => {
+  if (req.user.role !== 'student') return fail(res, 403, 'ده للطلبة.');
+  const body = req.body || {};
+  const prayer = String(body.prayer || '');
+  const place = String(body.place || '');
+  const today = D.todayStr();
+  const date = D.isValidDay(body.date) ? body.date : today;
+  if (!['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'].includes(prayer)) return fail(res, 400, 'الصلاة غير معروفة.');
+  if (place && !['mosque', 'home'].includes(place)) return fail(res, 400, 'اختار في المسجد ولا في البيت.');
+  if (!place) {
+    await db.prepare('DELETE FROM prayer_logs WHERE student_id = ? AND day = ? AND prayer = ?').run(req.user.id, date, prayer);
+  } else {
+    await db.prepare(
+      `INSERT INTO prayer_logs (student_id, day, prayer, place) VALUES (?,?,?,?)
+       ON CONFLICT (student_id, day, prayer) DO UPDATE SET place = excluded.place, at = datetime('now')`
+    ).run(req.user.id, date, prayer, place);
+  }
+  res.json({ ok: true, day: await buildDay(req.user, date) });
+});
+
+/* ------------------------------------------------------------------ أذكار */
+
+router.post('/adhkar', requireAuth, async (req, res) => {
+  if (req.user.role !== 'student') return fail(res, 403, 'ده للطلبة.');
+  const body = req.body || {};
+  const key = String(body.adhkar || '');
+  const conf = D.ADHKAR.find((a) => a.key === key);
+  if (!conf) return fail(res, 400, 'الذكر غير معروف.');
+  const today = D.todayStr();
+  const date = D.isValidDay(body.date) ? body.date : today;
+  const current = await db.prepare('SELECT count FROM adhkar_logs WHERE student_id = ? AND day = ? AND adhkar = ?').get(req.user.id, date, key);
+  const base = body.count != null ? Number(body.count) : (current ? current.count : 0) + 1;
+  const count = Math.max(0, Math.min(conf.target * 10, Math.round(base) || 0));
+  await db.prepare(
+    `INSERT INTO adhkar_logs (student_id, day, adhkar, count, target) VALUES (?,?,?,?,?)
+     ON CONFLICT (student_id, day, adhkar) DO UPDATE SET count = excluded.count, target = excluded.target`
+  ).run(req.user.id, date, key, count, conf.target);
+  res.json({ ok: true, adhkar: key, count, target: conf.target, done: count >= conf.target });
+});
+
+/* -------------------------------------------------------------- مراجعة */
+
+router.get('/review', requireAuth, async (req, res) => {
+  const student = await dayTarget(req);
+  if (!student) return fail(res, 403, 'مالكش صلاحية.');
+  const items = await db.prepare(
+      `SELECT r.*, s.name AS subject_name FROM review_items r
+       LEFT JOIN subjects s ON s.id = r.subject_id
+       WHERE r.student_id = ? ORDER BY (r.status = 'open') DESC, r.id DESC LIMIT 40`
+    )
+    .all(student.id);
+  res.json({ items: items.map((r) => ({ id: r.id, title: r.title, subject_name: r.subject_name, note: r.note, status: r.status })) });
+});
+
+router.post('/review', requireAuth, async (req, res) => {
+  if (req.user.role !== 'student') return fail(res, 403, 'ده للطلبة.');
+  const body = req.body || {};
+  const title = String(body.title || '').trim();
+  if (title.length < 2) return fail(res, 400, 'اكتب اسم الحاجة اللي محتاجة مراجعة.');
+  const subjectId = Number(body.subject_id) || null;
+  const info = await db.prepare('INSERT INTO review_items (student_id, title, subject_id, note) VALUES (?,?,?,?)')
+    .run(req.user.id, title.slice(0, 200), subjectId, String(body.note || '').trim().slice(0, 400) || null);
+  res.json({ ok: true, id: info.lastInsertRowid });
+});
+
+router.patch('/review/:id', requireAuth, async (req, res) => {
+  const row = await db.prepare('SELECT * FROM review_items WHERE id = ?').get(Number(req.params.id));
+  if (!row) return fail(res, 404, 'مش موجود.');
+  if (row.student_id !== req.user.id && !canSeeStudent(req.user, await stmt.userById.get(row.student_id))) {
+    return fail(res, 403, 'مالكش صلاحية.');
+  }
+  const status = (req.body || {}).status === 'done' ? 'done' : 'open';
+  await db.prepare("UPDATE review_items SET status = ?, done_at = CASE WHEN ? = 'done' THEN datetime('now') ELSE NULL END WHERE id = ?").run(
+    status,
+    status,
+    row.id
+  );
+  res.json({ ok: true, status });
+});
+
+router.delete('/review/:id', requireAuth, async (req, res) => {
+  const row = await db.prepare('SELECT * FROM review_items WHERE id = ?').get(Number(req.params.id));
+  if (!row) return fail(res, 404, 'مش موجود.');
+  if (row.student_id !== req.user.id) return fail(res, 403, 'مالكش صلاحية.');
+  await db.prepare('DELETE FROM review_items WHERE id = ?').run(row.id);
+  res.json({ ok: true });
+});
+
+/* ---------------------------------------------------------------- إعدادات */
+
+router.get('/settings', requireAuth, async (req, res) => {
+  const s = await settingsOf(req.user.id);
+  res.json({
+    lat: s.lat,
+    lng: s.lng,
+    city: s.city,
+    theme: s.theme || 'light',
+    default_location: DEFAULT_LOCATION,
+    subjects: await subjectsList(),
+  });
+});
+
+router.post('/settings', requireAuth, async (req, res) => {
+  const body = req.body || {};
+  const cur = await settingsOf(req.user.id);
+  const lat = body.lat != null && body.lat !== '' ? Number(body.lat) : cur.lat;
+  const lng = body.lng != null && body.lng !== '' ? Number(body.lng) : cur.lng;
+  const city = body.city != null ? String(body.city).trim().slice(0, 60) || null : cur.city;
+  const theme = body.theme === 'dark' ? 'dark' : body.theme === 'light' ? 'light' : cur.theme || 'light';
+  if (lat != null && (Number.isNaN(lat) || lat < -90 || lat > 90)) return fail(res, 400, 'إحداثيات غير صحيحة.');
+  if (lng != null && (Number.isNaN(lng) || lng < -180 || lng > 180)) return fail(res, 400, 'إحداثيات غير صحيحة.');
+  await db.prepare(
+    `INSERT INTO user_settings (user_id, lat, lng, city, theme) VALUES (?,?,?,?,?)
+     ON CONFLICT (user_id) DO UPDATE SET lat = excluded.lat, lng = excluded.lng, city = excluded.city, theme = excluded.theme`
+  ).run(req.user.id, lat, lng, city, theme);
+  res.json({ ok: true, lat, lng, city, theme });
+});
+
+module.exports = { router, sessionUser, COOKIE };
