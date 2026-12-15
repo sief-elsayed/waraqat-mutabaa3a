@@ -532,3 +532,15 @@ table.rep tfoot td { font-weight: 900; color: var(--green); background: #f4f7ec;
 .banner.warn { background: #fdf3e3; border: 1px solid #f0dcae; }
 .banner.warn .b-head { color: #8a5a06; }
 .banner.warn .b-head .bar { background: var(--red); }
+
+/* وضع العرض (ديمو) */
+.demo-card { margin-top: 14px; }
+.demo-card h3 { font-size: 15px; font-weight: 800; color: var(--green); margin: 0 0 6px; }
+.demo-note { font-size: 12px; line-height: 1.7; color: #6b7269; }
+.demo-codes { margin: 10px 0; display: grid; gap: 8px; }
+.demo-code { display: flex; align-items: center; justify-content: space-between; background: #f6f8f3; border: 1px solid #e3e6df; border-radius: 12px; padding: 8px 12px; }
+.demo-code .dc-role { font-size: 12px; color: #6b7269; font-weight: 700; }
+.demo-code code { font-size: 14px; font-weight: 800; color: var(--green); direction: ltr; letter-spacing: .5px; }
+.banner.demo-banner { background: #fdf3e3; border: 1px solid #f0dcae; }
+.banner.demo-banner .b-head { color: #8a5a06; }
+.banner.demo-banner .b-head .bar { background: #d99b1e; }

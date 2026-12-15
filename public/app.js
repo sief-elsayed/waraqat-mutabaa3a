@@ -25,6 +25,7 @@ const S = {
   att: { data: null, timer: null },
   sub: { id: null, name: '' },
   home: null,
+  demo: null,
   tick: null,
 };
 
@@ -112,8 +113,28 @@ function personOption(p) {
 
 /* ------------------------------------------------------------------- login */
 
-function renderLogin() {
+async function renderLogin() {
   document.body.className = 'view-login';
+  let demo = S.demo;
+  if (demo == null) {
+    try {
+      const r = await fetch('/api/demo', { credentials: 'same-origin' }).then((x) => x.json());
+      demo = r && r.enabled ? r : false;
+    } catch (_) {
+      demo = false;
+    }
+    S.demo = demo;
+  }
+  const demoBox = demo
+    ? `<div class="card login-card demo-card">
+        <h3>${esc(demo.title)}</h3>
+        <div class="demo-note">${esc(demo.note)}</div>
+        <div class="demo-codes">
+          ${demo.codes.map((c) => `<div class="demo-code"><span class="dc-role">${esc(c.role)}</span><code>${esc(c.code)}</code></div>`).join('')}
+        </div>
+        <div class="demo-note">اكتب أي كود من دول في الخانة اللي فوق وشوف الشكل.</div>
+      </div>`
+    : '';
   appEl.innerHTML = `
     <div class="login-wrap">
       <img class="login-logo" src="/logo.svg" alt="">
@@ -125,7 +146,8 @@ function renderLogin() {
         </form>
         <div class="err" id="login-err"></div>
       </div>
-      <div class="login-foot">الكود بتاعك بتاخده من قائد مجموعتك أو من المشرف العام. لو نسيت الكود كلّم المشرف.</div>
+      ${demoBox}
+      <div class="login-foot">${demo ? '' : 'الكود بتاعك بتاخده من قائد مجموعتك أو من المشرف العام. لو نسيت الكود كلّم المشرف.'}</div>
     </div>`;
   const form = document.getElementById('login-form');
   const input = document.getElementById('code');
@@ -219,6 +241,13 @@ async function renderHome() {
   S.home = d;
   const u = S.me;
   let body = '';
+
+  if (S.demo) {
+    body += `<div class="banner demo-banner">
+      <div class="b-head"><span class="bar"></span>${esc(S.demo.title)}</div>
+      <div class="b-body">${esc(S.demo.note)}</div>
+    </div>`;
+  }
 
   const pinned = d.unread.filter((m) => m.pinned);
   if (pinned.length) {
@@ -1703,6 +1732,10 @@ async function boot() {
   document.addEventListener('click', onClick);
   document.addEventListener('change', onChange);
   document.addEventListener('input', onInput);
+  try {
+    const demo = await fetch('/api/demo', { credentials: 'same-origin' }).then((x) => x.json()).catch(() => null);
+    S.demo = demo && demo.enabled ? demo : false;
+  } catch (_) {}
   try {
     const me = await api('/api/me');
     if (!me.user) return renderLogin();

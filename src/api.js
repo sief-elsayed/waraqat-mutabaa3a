@@ -5,6 +5,7 @@ const express = require('express');
 const { db } = require('./db');
 const D = require('./domain');
 const { dayPrayers } = require('./prayer');
+const { DEMO_MODE, DEMO_MODE_CODES } = require('./seed');
 
 const router = express.Router();
 const COOKIE = 'sid';
@@ -293,6 +294,20 @@ router.post('/logout', async (req, res) => {
   if (token) await db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
   res.clearCookie(COOKIE);
   res.json({ ok: true });
+});
+
+/* ---------------------------------------------------------- وضع العرض (ديمو) */
+
+const DEMO_LABELS = { admin: 'أدمن', leader1: 'قائد مجموعة', student1: 'طالب ١', student2: 'طالب ٢' };
+
+router.get('/demo', (req, res) => {
+  if (!DEMO_MODE) return res.json({ enabled: false });
+  res.json({
+    enabled: true,
+    title: 'نسخة تجريبية',
+    note: 'دي نسخة تجريبية ببيانات عيّنة للعرض بس — الأسماء والأكواد والدرجات كلها وهمية، ومش بيانات معهد حقيقي.',
+    codes: DEMO_MODE_CODES.map((c) => ({ code: c.code, role: DEMO_LABELS[c.who] || c.who })),
+  });
 });
 
 router.get('/me', async (req, res) => {

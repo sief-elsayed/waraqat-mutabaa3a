@@ -26,6 +26,30 @@ const DEMO_CODES = [
   { code: 'STU-MAHMOUD', who: 'student17', max: 0 },
 ];
 
+/* ---------- وضع العرض (ديمو) ----------
+   بيتفتح بـ DEMO_MODE=1 على خدمة منفصلة بقاعدة بيانات منفصلة.
+   أسماء ومجموعات وأكواد واضحة إنها تجريبية، ومش بتلمس نسخة المعهد. */
+const DEMO_MODE = process.env.DEMO_MODE === '1';
+
+const DEMO_GROUPS = [
+  { key: 'd1', name: 'مجموعة تجريبية أ', grade: 'ثانية ثانوي', system: 'عام', section: 'علمي', leader: 'أ. قائد تجريبي ١' },
+  { key: 'd2', name: 'مجموعة تجريبية ب', grade: 'ثانية ثانوي', system: 'عام', section: 'علمي', leader: 'أ. قائد تجريبي ٢' },
+  { key: 'd3', name: 'مجموعة تجريبية ج', grade: 'ثانية ثانوي', system: 'عام', section: 'علمي', leader: 'أ. قائد تجريبي ٣' },
+];
+
+const DEMO_STUDENT_PLAN = [
+  ['d1', ['طالب تجريبي ١', 'طالب تجريبي ٢', 'طالب تجريبي ٣', 'طالب تجريبي ٤', 'طالب تجريبي ٥', 'طالب تجريبي ٦', 'طالب تجريبي ٧']],
+  ['d2', ['طالب تجريبي ٨', 'طالب تجريبي ٩', 'طالب تجريبي ١٠', 'طالب تجريبي ١١', 'طالب تجريبي ١٢', 'طالب تجريبي ١٣', 'طالب تجريبي ١٤']],
+  ['d3', ['طالب تجريبي ١٥', 'طالب تجريبي ١٦', 'طالب تجريبي ١٧', 'طالب تجريبي ١٨', 'طالب تجريبي ١٩', 'طالب تجريبي ٢٠']],
+];
+
+const DEMO_MODE_CODES = [
+  { code: 'DEMO-ADMIN', who: 'admin', max: 0 },
+  { code: 'DEMO-LEADER', who: 'leader1', max: 0 },
+  { code: 'DEMO-STU-1', who: 'student1', max: 0 },
+  { code: 'DEMO-STU-2', who: 'student2', max: 0 },
+];
+
 // هيكل المجموعات: مجموعة لتالتة ثانوي، اتنين لتانية، اتنين لأولى
 // المعهد فيه التلات أنظمة مع بعض، فالمجموعات موزعة عليهم
 const GROUP_PLAN = [
@@ -132,6 +156,9 @@ async function seed({ force = false } = {}) {
   }
 
   const today = D.todayStr();
+  const GROUPS = DEMO_MODE ? DEMO_GROUPS : GROUP_PLAN;
+  const STUDENTS_PLAN = DEMO_MODE ? DEMO_STUDENT_PLAN : STUDENT_PLAN;
+  const CODES = DEMO_MODE ? DEMO_MODE_CODES : DEMO_CODES;
 
   const insGroup = await db.prepare("INSERT INTO groups (name, grade, system, section, created_at) VALUES (?,?,?,?,datetime('now'))");
   const insUser = await db.prepare("INSERT INTO users (name, role, group_id, stage, phone, created_at) VALUES (?,?,?,?,?,datetime('now'))");
@@ -139,21 +166,21 @@ async function seed({ force = false } = {}) {
 
   const runSeed = () => db.tx(async () => {
     const groupIds = {};
-    for (const g of GROUP_PLAN) groupIds[g.key] = (await insGroup.run(g.name, g.grade, g.system, g.section)).lastInsertRowid;
+    for (const g of GROUPS) groupIds[g.key] = (await insGroup.run(g.name, g.grade, g.system, g.section)).lastInsertRowid;
 
     const admin = (await insUser.run('إدارة المعهد', 'admin', null, null, null)).lastInsertRowid;
     const supervisor = (await insUser.run('أ. عبد الرحمن مصطفى', 'supervisor', null, null, '01000000001')).lastInsertRowid;
     const leaderIds = {};
-    for (let i = 0; i < GROUP_PLAN.length; i++) {
-      const g = GROUP_PLAN[i];
+    for (let i = 0; i < GROUPS.length; i++) {
+      const g = GROUPS[i];
       leaderIds[g.key] = (await insUser.run(g.leader, 'leader', groupIds[g.key], g.grade, `0100000001${i}`)).lastInsertRowid;
     }
 
     const skills = [0.85, 0.6, 0.72, 0.45, 0.66, 0.9, 0.55, 0.78, 0.4, 0.68, 0.5, 0.74, 0.62, 0.8, 0.48, 0.7, 0.58, 0.88, 0.42, 0.76, 0.64];
     let si = 0;
     const students = [];
-    for (const [gkey, names] of STUDENT_PLAN) {
-      const g = GROUP_PLAN.find((x) => x.key === gkey);
+    for (const [gkey, names] of STUDENTS_PLAN) {
+      const g = GROUPS.find((x) => x.key === gkey);
       for (const nm of names) {
         students.push({
           name: nm,
@@ -219,7 +246,7 @@ async function seed({ force = false } = {}) {
         await distribute(religious, relMin);
         await distribute(worldly, totalMin - relMin);
         // الطالب الأول عنده مؤقّت شغال النهارده (45 دقيقة) كعيّنة
-        const isDemoTimer = st.name === 'يوسف عبد الله' && day === today;
+        const isDemoTimer = st.name === (DEMO_MODE ? students[0].name : 'يوسف عبد الله') && day === today;
         const timerMin = isDemoTimer ? 45 : 0;
         const manual = isDemoTimer ? Math.max(0, Math.round((study - 0.75) * 10) / 10) : study;
         await insSheet.run(st.id, day, JSON.stringify(items), study, manual, timerMin, sleep, calc.points, calc.completion);
@@ -376,31 +403,46 @@ async function seed({ force = false } = {}) {
 
     }
 
-    const byKey = {
-      admin,
-      supervisor,
-      leader1: leaderIds.g3,
-      leader2: leaderIds.g2a,
-      leader3: leaderIds.g2b,
-      leader4: leaderIds.g1a,
-      leader5: leaderIds.g1b,
-      student1: students[0].id,
-      student2: students[1].id,
-      student17: students[16].id,
-    };
-    for (const c of DEMO_CODES) await insCode.run(c.code, byKey[c.who], c.max, admin);
+    const byKey = DEMO_MODE
+      ? {
+          admin,
+          supervisor,
+          leader1: leaderIds.d1,
+          student1: students[0].id,
+          student2: students[1].id,
+        }
+      : {
+          admin,
+          supervisor,
+          leader1: leaderIds.g3,
+          leader2: leaderIds.g2a,
+          leader3: leaderIds.g2b,
+          leader4: leaderIds.g1a,
+          leader5: leaderIds.g1b,
+          student1: students[0].id,
+          student2: students[1].id,
+          student17: students[16].id,
+        };
+    for (const c of CODES) await insCode.run(c.code, byKey[c.who], c.max, admin);
 
     // رسايل تجريبية
     const insMsg = await db.prepare('INSERT INTO messages (from_id, to_id, body, pinned, created_at, read_at) VALUES (?,?,?,?,?,?)');
     const ago = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
-    await insMsg.run(leaderIds.g2a, students[0].id, 'بارك الله فيك يا يوسف على اجتهادك الأسبوع ده، كمّل كده.', 0, ago(30), ago(20));
-    await insMsg.run(students[2].id, leaderIds.g2a, 'أستاذ أحمد، أنا مسافر يوم الجمعة، ممكن أقدّم ورد الخميس؟', 0, ago(9), null);
-    await insMsg.run(supervisor, students[0].id, 'يا يوسف، لاحظت إن الورد ناقص الأسبوع ده. عايز أشوفك بكرة بعد العصر في المسجد.', 1, ago(3), null);
-    await insMsg.run(supervisor, students[3].id, 'يا زياد، ساعات المذاكرة عندك أقل من 6 ساعات أغلب الأيام. ابدأ النهارده بساعتين زيادة.', 1, ago(4), null);
-    await insMsg.run(leaderIds.g2a, supervisor, 'المشرف العام، زياد طارق عنده تقصير في المذاكرة الأسبوع ده، محتاج متابعة من حضرتك.', 0, ago(26), ago(25));
-    await insMsg.run(leaderIds.g3, students[1].id, 'حسن، أنت غايب عن الورد من 3 أيام. إيه اللي حصل؟', 0, ago(50), null);
+    if (DEMO_MODE) {
+      await insMsg.run(leaderIds.d1, students[0].id, 'شكرًا على اجتهادك الأسبوع ده، كمّل كده.', 0, ago(30), ago(20));
+      await insMsg.run(students[2].id, leaderIds.d1, 'أستاذ، أنا مسافر يوم الجمعة، ممكن أقدّم ورد الخميس؟', 0, ago(9), null);
+      await insMsg.run(supervisor, students[0].id, 'لاحظت إن الورد ناقص الأسبوع ده. عايز أشوفك بكرة بعد العصر.', 1, ago(3), null);
+      await insMsg.run(leaderIds.d2, supervisor, 'فيه طالب عنده تقصير في المذاكرة الأسبوع ده، محتاج متابعة.', 0, ago(26), ago(25));
+    } else {
+      await insMsg.run(leaderIds.g2a, students[0].id, 'بارك الله فيك يا يوسف على اجتهادك الأسبوع ده، كمّل كده.', 0, ago(30), ago(20));
+      await insMsg.run(students[2].id, leaderIds.g2a, 'أستاذ أحمد، أنا مسافر يوم الجمعة، ممكن أقدّم ورد الخميس؟', 0, ago(9), null);
+      await insMsg.run(supervisor, students[0].id, 'يا يوسف، لاحظت إن الورد ناقص الأسبوع ده. عايز أشوفك بكرة بعد العصر في المسجد.', 1, ago(3), null);
+      await insMsg.run(supervisor, students[3].id, 'يا زياد، ساعات المذاكرة عندك أقل من 6 ساعات أغلب الأيام. ابدأ النهارده بساعتين زيادة.', 1, ago(4), null);
+      await insMsg.run(leaderIds.g2a, supervisor, 'المشرف العام، زياد طارق عنده تقصير في المذاكرة الأسبوع ده، محتاج متابعة من حضرتك.', 0, ago(26), ago(25));
+      await insMsg.run(leaderIds.g3, students[1].id, 'حسن، أنت غايب عن الورد من 3 أيام. إيه اللي حصل؟', 0, ago(50), null);
+    }
 
-    return { seeded: true, groups: GROUP_PLAN.length, users: 3 + GROUP_PLAN.length + students.length, subjects: subjectsAll.length };
+    return { seeded: true, groups: GROUPS.length, users: 3 + GROUPS.length + students.length, subjects: subjectsAll.length };
   });
 
   return await runSeed();
@@ -413,4 +455,4 @@ if (require.main === module) {
   console.log('Demo codes:', DEMO_CODES.map((c) => c.code).join(', '));
 }
 
-module.exports = { seed, ensureSubjects, DEMO_CODES, GROUP_PLAN };
+module.exports = { seed, ensureSubjects, DEMO_CODES, GROUP_PLAN, DEMO_MODE, DEMO_MODE_CODES };
