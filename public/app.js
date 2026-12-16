@@ -401,6 +401,9 @@ async function renderSheet() {
   S.sheet.studentId = S.me.role === 'student' ? null : d.student.id;
 
   const sheet = d.sheet || { items: [], study_hours: '', sleep_hours: '' };
+  S.sheet.id = d.sheet && d.sheet.id ? d.sheet.id : null;
+  S.sheet.studentName = d.student.name;
+  S.sheet.dateLabel = d.date_label;
   const checked = new Set(sheet.items || []);
   const isToday = d.date === d.today;
   const isYesterday = d.date === new Intl.DateTimeFormat('en-CA', { timeZone: S.config.timezone }).format(new Date(Date.now() - 86400000));
@@ -459,6 +462,15 @@ async function renderSheet() {
       <button class="btn" data-act="save-sheet">حفظ</button>
     </div>`;
 
+  if (S.sheet.id && (S.me.role === 'leader' || S.me.role === 'admin')) {
+    body += `
+    <div class="card">
+      ${secTitle('مسح الورقة')}
+      <p class="hint">لو الورقة اتسجلت بالغلط — طالب غلط أو يوم غلط — امسحها من هنا. المسح بيرجّع اليوم زي ما كان قبل التسجيل.</p>
+      <button class="btn danger block" data-act="delete-sheet">امسح الورقة</button>
+    </div>`;
+  }
+
   shell(body);
   updatePreview();
   const pick = document.getElementById('date-pick');
@@ -500,6 +512,24 @@ function updatePreview() {
     hint.innerHTML = short
       ? `<span class="warn-text">المذاكرة أقل من ${num(S.config.targetStudy)} ساعات — اليوم بيتحسب تقصير.</span> (${v.items.length}/${total} بند معلّم)`
       : `تمام، ساعات المذاكرة كافية. (${v.items.length}/${total} بند معلّم)`;
+  }
+}
+
+async function deleteSheet(btn) {
+  if (!S.sheet.id) return;
+  const who = S.sheet.studentName ? 'ورقة ' + S.sheet.studentName : 'الورقة دي';
+  const when = S.sheet.dateLabel ? ' يوم ' + S.sheet.dateLabel : '';
+  if (!confirm('هتمسح ' + who + when + '؟ مش هينفع ترجعها.')) return;
+  btn.disabled = true;
+  try {
+    const r = await api('/api/sheet/' + S.sheet.id, { method: 'DELETE' });
+    toast('اتمسحت ✓ ' + num(r.deleted ? r.deleted.points : 0) + ' نقطة');
+    S.sheet.id = null;
+    await renderSheet();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -628,9 +658,9 @@ async function renderReport() {
   let body = `
     <div class="card">
       ${secTitle('التقرير الأسبوعي', d.week_label)}
-      <div class="btn-row" style="margin-bottom:10px">
-        <button class="btn small outline" data-act="week-prev">‹ الأسبوع اللي فات</button>
-        <button class="btn small outline" data-act="week-next" ${d.week_offset >= 0 ? 'disabled' : ''}>الأسبوع الجاي ›</button>
+      <div class="week-nav">
+        <button class="btn small outline" data-act="week-prev">‹ اللي فات</button>
+        <button class="btn small outline" data-act="week-next" ${d.week_offset >= 0 ? 'disabled' : ''}>الجاي ›</button>
         <button class="btn small outline" data-act="week-now">الأسبوع الحالي</button>
       </div>`;
   if (d.can_filter_group && d.systems && d.systems.length) {
@@ -1584,6 +1614,7 @@ async function onClick(e) {
       return renderGroup();
     }
     if (act === 'save-sheet') return saveSheet(el);
+    if (act === 'delete-sheet') return deleteSheet(el);
     if (act === 'send-msg') return sendMessage(el);
     if (act === 'read-msg') {
       await api('/api/messages/read', { body: { ids: [Number(el.dataset.id)] } });
@@ -1832,8 +1863,8 @@ async function renderStudentReport() {
   const c = d.compare;
 
   const nav = `<div class="btn-row week-nav">
-      <button class="btn small outline" data-act="sr-week-prev">‹ الأسبوع اللي فات</button>
-      <button class="btn small outline" data-act="sr-week-next" ${S.sr.offset >= 0 ? 'disabled' : ''}>الأسبوع الجاي ›</button>
+      <button class="btn small outline" data-act="sr-week-prev">‹ اللي فات</button>
+      <button class="btn small outline" data-act="sr-week-next" ${S.sr.offset >= 0 ? 'disabled' : ''}>الجاي ›</button>
       ${S.sr.offset ? '<button class="btn small outline" data-act="sr-week-now">الأسبوع الحالي</button>' : ''}
     </div>`;
 

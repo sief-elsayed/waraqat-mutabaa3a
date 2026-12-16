@@ -5,7 +5,7 @@
  * ممنوع يخزّن أي حاجة من /api/ — عشان محدش يشوف علامات أو تقارير قديمة.
  */
 
-const CACHE = 'waraqat-shell-v1';
+const CACHE = 'waraqat-shell-v3';
 
 const SHELL = [
   '/',

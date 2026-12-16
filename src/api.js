@@ -162,6 +162,7 @@ function sheetRow(row) {
     items = [];
   }
   return {
+    id: row.id,
     day: row.day,
     items,
     study_hours: row.study_hours,
@@ -500,6 +501,56 @@ router.post('/sheet', requireAuth, async (req, res) => {
     student: publicUser(student),
     sheet: sheetRow(await stmt.sheet.get(student.id, date)),
     calc,
+  });
+});
+
+/* مسح ورقة واحدة بالرقم — القائد صاحب مجموعة الطالب أو الأدمن بس */
+router.delete('/sheet/:id', requireAuth, async (req, res) => {
+  const user = req.user;
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return fail(res, 400, 'رقم الورقة غلط.');
+
+  const row = await db.prepare(
+    `SELECT s.*, u.name AS student_name, u.group_id AS student_group
+     FROM sheets s JOIN users u ON u.id = s.student_id
+     WHERE s.id = ?`
+  ).get(id);
+  if (!row) return fail(res, 404, 'مفيش ورقة بالرقم ده.');
+
+  const ownsGroup = user.role === 'leader' && user.group_id && row.student_group === user.group_id;
+  if (!(user.role === 'admin' || ownsGroup)) {
+    return fail(res, 403, 'مالكش صلاحية تمسح ورقة الطالب ده.');
+  }
+
+  let items = [];
+  try {
+    items = JSON.parse(row.items || '[]');
+  } catch (_) {
+    items = [];
+  }
+
+  await db.prepare('DELETE FROM sheets WHERE id = ?').run(id);
+
+  const today = D.todayStr();
+  const left = await stmt.sheet.get(row.student_id, row.day);
+  res.json({
+    ok: true,
+    deleted: {
+      id: row.id,
+      student: { id: row.student_id, name: row.student_name },
+      day: row.day,
+      date_label: D.arabicDate(row.day),
+      points: row.points,
+      completion: row.completion,
+      study_hours: row.study_hours,
+      manual_hours: row.manual_hours,
+      timer_minutes: row.timer_minutes,
+      sleep_hours: row.sleep_hours,
+      items,
+      updated_at: isoUtc(row.updated_at),
+    },
+    today,
+    saved_today: !!left,
   });
 });
 
