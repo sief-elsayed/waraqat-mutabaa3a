@@ -518,8 +518,11 @@ async function saveSheet(btn) {
       },
     });
     toast(`تم الحفظ ✓ ${num(r.sheet.points)} نقطة`);
+    if (r.sheet && r.sheet.id) S.sheet.id = r.sheet.id;
     if (S.sheet.date === S.today && S.me.role === 'student') {
       setTimeout(() => go('home'), 700);
+    } else if (S.me.role !== 'student') {
+      await renderSheet();
     }
   } catch (e) {
     toast(e.message, true);
