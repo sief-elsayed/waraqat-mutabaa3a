@@ -594,6 +594,8 @@ async function bootstrap() {
   await addColumnIfMissing('groups', 'section', 'section TEXT');
   await addColumnIfMissing('users', 'system', 'system TEXT');
   await addColumnIfMissing('users', 'section', 'section TEXT');
+  // is_student = 1: الشخص ده بيسجل ورقة ويتحسب مع الطلاب، حتى لو دوره قائد أو مشرف
+  await addColumnIfMissing('users', 'is_student', 'is_student INTEGER NOT NULL DEFAULT 0');
   await addColumnIfMissing('subjects', 'system', "system TEXT NOT NULL DEFAULT 'all'");
   await addColumnIfMissing('subjects', 'grade', 'grade TEXT');
   await addColumnIfMissing('subjects', 'section', 'section TEXT');

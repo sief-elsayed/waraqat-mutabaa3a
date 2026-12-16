@@ -267,13 +267,16 @@ function tabsHtml() {
   if (LEARN_UI && S.me.role === 'student') pills.push(['exams', 'الامتحانات']);
   if (LEARN_UI && S.me.role !== 'student') pills.push(['exams', 'الامتحانات']);
   if (S.me.role !== 'student') pills.push(['codes', 'الأكواد']);
+  if (S.me.role !== 'student' && S.me.is_student) pills.push(['my-sheet', 'ورقتي']);
   if (SUBJECTS_UI && (S.me.role === 'admin' || S.me.role === 'supervisor')) pills.push(['subjects', 'المواد']);
   return `
     <nav class="tabs">
       ${tabs.map(([v, l]) => `<button class="tab ${S.view === v ? 'active' : ''}" data-act="go" data-view="${v}">${l}</button>`).join('')}
     </nav>
     <div class="pills">
-      ${pills.map(([v, l]) => `<button class="pill ${S.view === v ? 'active' : ''}" data-act="go" data-view="${v}">${l}</button>`).join('')}
+      ${pills.map(([v, l]) => v === 'my-sheet'
+        ? `<button class="pill" data-act="my-sheet">${l}</button>`
+        : `<button class="pill ${S.view === v ? 'active' : ''}" data-act="go" data-view="${v}">${l}</button>`).join('')}
     </div>`;
 }
 
@@ -925,6 +928,7 @@ async function renderGroup() {
           <button class="btn small outline" data-act="open-sheet" data-student="${s.id}">الورقة</button>
           <button class="btn small outline" data-act="open-msg" data-student="${s.id}">رسالة</button>
           ${S.me.role === 'admin' ? `<button class="btn small outline" data-act="stu-edit" data-student="${s.id}">تعديل</button>` : ''}
+          ${S.me.role === 'admin' ? `<label class="chk-inline"><input type="checkbox" data-act="toggle-is-student" data-student="${s.id}" ${s.is_student ? 'checked' : ''}> طالب كمان</label>` : ''}
           ${S.me.role === 'leader' ? `<button class="btn small danger" data-act="escalate" data-student="${s.id}">تصعيد</button>` : ''}
         </div>
       </div>`).join('') : '<div class="empty">مفيش طلاب</div>'}
@@ -1622,6 +1626,26 @@ async function onClick(e) {
     if (act === 'read-msg') {
       await api('/api/messages/read', { body: { ids: [Number(el.dataset.id)] } });
       return renderHome();
+    }
+    if (act === 'my-sheet') {
+      S.sheet.studentId = S.me.id;
+      S.sheet.date = null;
+      return go('sheet');
+    }
+    if (act === 'toggle-is-student') {
+      const id = Number(el.dataset.student);
+      const on = el.checked;
+      el.disabled = true;
+      try {
+        await api('/api/users/' + id, { method: 'PATCH', body: { is_student: on } });
+        toast(on ? 'بقى بيتحسب مع الطلاب ✓' : 'شيلناه من حساب الطلاب ✓');
+        await renderGroup();
+      } catch (e) {
+        toast(e.message, true);
+        el.checked = !on;
+        el.disabled = false;
+      }
+      return;
     }
     if (act === 'open-sheet') {
       S.sheet.studentId = Number(el.dataset.student);
