@@ -24,11 +24,11 @@ const stmt = {
   studentsOfGroup: db.prepare(`
     SELECT u.*, g.name AS group_name, g.grade AS group_grade, g.system AS group_system, g.section AS group_section FROM users u
     LEFT JOIN groups g ON g.id = u.group_id
-    WHERE u.role='student' AND u.active=1 AND u.group_id = ? ORDER BY u.name`),
+    WHERE (u.role='student' OR u.is_student=1) AND u.active=1 AND u.group_id = ? ORDER BY u.name`),
   allStudents: db.prepare(`
     SELECT u.*, g.name AS group_name, g.grade AS group_grade, g.system AS group_system, g.section AS group_section FROM users u
     LEFT JOIN groups g ON g.id = u.group_id
-    WHERE u.role='student' AND u.active=1 ORDER BY g.name, u.name`),
+    WHERE (u.role='student' OR u.is_student=1) AND u.active=1 ORDER BY g.name, u.name`),
   groups: db.prepare('SELECT * FROM groups ORDER BY id'),
   groupById: db.prepare('SELECT * FROM groups WHERE id = ?'),
   leaderOfGroup: db.prepare("SELECT * FROM users WHERE role='leader' AND active=1 AND group_id = ? ORDER BY id LIMIT 1"),
@@ -59,6 +59,7 @@ function publicUser(u) {
     group_id: u.group_id,
     group_name: u.group_name || null,
     stage: u.stage || null,
+    is_student: !!u.is_student,
     system: ctxOf(u).system,
     section: ctxOf(u).section,
     section_own: u.section || null,
@@ -452,8 +453,6 @@ router.post('/sheet', requireAuth, async (req, res) => {
   const date = D.isValidDay(body.date) ? body.date : today;
 
   if (date > today) return fail(res, 400, 'مينفعش تسجل ورقة في المستقبل.');
-  const window = user.role === 'student' ? 7 : 30;
-  if (date < D.addDays(today, -window)) return fail(res, 400, `مينفعش تعدّل ورقة أقدم من ${window} يوم.`);
 
   let student = user;
   if (body.student_id && Number(body.student_id) !== user.id) {
@@ -462,7 +461,13 @@ router.post('/sheet', requireAuth, async (req, res) => {
     if (user.role === 'student') return fail(res, 403, 'الطالب بيسجل ورقته هو بس.');
     student = target;
   }
-  if (student.role !== 'student') return fail(res, 400, 'الورقة بتتسجل للطلاب بس.');
+  const isStudentRow = student.role === 'student' || !!student.is_student;
+  if (!isStudentRow) return fail(res, 400, 'الورقة بتتسجل للطلاب بس.');
+
+  // ورقة الشخص لنفسه بتاخد مهلة الطالب (7 أيام) حتى لو دوره قائد/مشرف، وغير كده 30 يوم للمشرفين
+  const ownSheet = Number(student.id) === Number(user.id);
+  const window = (user.role === 'student' || (ownSheet && user.is_student)) ? 7 : 30;
+  if (date < D.addDays(today, -window)) return fail(res, 400, `مينفعش تعدّل ورقة أقدم من ${window} يوم.`);
 
   const items = Array.isArray(body.items) ? body.items.filter((k) => D.ITEM_KEYS.has(k)) : [];
   const manual = Math.max(0, Math.min(24, Number(body.study_hours) || 0));
@@ -929,7 +934,7 @@ async function groupRankOf(student, today) {
 
 router.get('/students/:id/weekly', requireAuth, async (req, res) => {
   const student = await stmt.userById.get(Number(req.params.id));
-  if (!student || student.role !== 'student') return fail(res, 404, 'الطالب مش موجود.');
+  if (!student || (student.role !== 'student' && !student.is_student)) return fail(res, 404, 'الطالب مش موجود.');
   if (!canSeeStudent(req.user, student)) return fail(res, 403, 'مالكش صلاحية تشوف تقرير الطالب ده.');
   const offset = Math.max(-52, Math.min(2, Number(req.query.week_offset) || 0));
 
@@ -1212,7 +1217,7 @@ router.patch('/users/:id', requireAuth, async (req, res) => {
   const target = await stmt.userById.get(Number(req.params.id));
   if (!target) return fail(res, 404, 'الشخص مش موجود.');
   const body = req.body || {};
-  const adminOnly = body.role !== undefined || body.group_id !== undefined || body.active !== undefined || body.system !== undefined || body.section !== undefined;
+  const adminOnly = body.role !== undefined || body.group_id !== undefined || body.active !== undefined || body.system !== undefined || body.section !== undefined || body.is_student !== undefined;
   if (adminOnly && user.role !== 'admin') return fail(res, 403, 'الأدمن بس.');
   if (!adminOnly && !canCreateCodeFor(user, target)) return fail(res, 403, 'مالكش صلاحية.');
 
@@ -1223,6 +1228,7 @@ router.patch('/users/:id', requireAuth, async (req, res) => {
   const system = body.system !== undefined ? pickText(body.system) : (target.system || null);
   const section = body.section !== undefined ? pickText(body.section) : (target.section || null);
   const active = body.active !== undefined ? (body.active ? 1 : 0) : target.active;
+  const isStudent = body.is_student !== undefined ? (body.is_student ? 1 : 0) : (target.is_student ? 1 : 0);
   const role = body.role !== undefined ? String(body.role) : target.role;
   if (!['student', 'leader', 'supervisor', 'admin'].includes(role)) return fail(res, 400, 'الدور غير صحيح.');
 
@@ -1232,7 +1238,7 @@ router.patch('/users/:id', requireAuth, async (req, res) => {
     return fail(res, 400, `النظام/الصف ده فيه شعب (${stAfter.options.join(' · ')}) — لازم تحدد الشعبة في نفس الخطوة.`);
   }
   const before = (await subjectsFor(ctxOf(target))).map((x) => x.id).sort();
-  await db.prepare('UPDATE users SET name = ?, stage = ?, group_id = ?, active = ?, role = ?, system = ?, section = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET name = ?, stage = ?, group_id = ?, active = ?, role = ?, system = ?, section = ?, is_student = ? WHERE id = ?').run(
     name,
     stage,
     groupId,
@@ -1240,6 +1246,7 @@ router.patch('/users/:id', requireAuth, async (req, res) => {
     role,
     system,
     section,
+    isStudent,
     target.id
   );
   if (!active) await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
