@@ -1,31 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="شعار المعهد">
   <defs>
     <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#e9c86a"/>
-      <stop offset="0.5" stop-color="#c9a227"/>
-      <stop offset="1" stop-color="#e6c469"/>
+      <stop offset="0" stop-color="#d9b45e"/>
+      <stop offset="0.5" stop-color="#b8801f"/>
+      <stop offset="1" stop-color="#d9b45e"/>
     </linearGradient>
     <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2f7a45"/>
-      <stop offset="1" stop-color="#123d22"/>
+      <stop offset="0" stop-color="#166b7c"/>
+      <stop offset="1" stop-color="#0a3742"/>
     </linearGradient>
   </defs>
 
-  <circle cx="100" cy="100" r="96" fill="#fdfbf0" stroke="url(#ring)" stroke-width="6"/>
-  <circle cx="100" cy="100" r="84" fill="none" stroke="#e3d7b0" stroke-width="1.5"/>
+  <circle cx="100" cy="100" r="96" fill="#fffdf9" stroke="url(#ring)" stroke-width="6"/>
+  <circle cx="100" cy="100" r="84" fill="none" stroke="#ecdfbe" stroke-width="1.5"/>
 
   <!-- هلال -->
-  <path d="M100 28c-11.5 3.6-19.5 14.3-19.5 27 0 12.6 7.9 23.3 19.3 27-4.6-7.2-7.2-15.8-7.2-25 0-10.4 2.9-19.9 8.1-27.6-.2-.9-.4-1.4-.7-1.4z" fill="#1F4C2B" opacity="0.9"/>
-  <circle cx="113" cy="46" r="3" fill="#c9a227"/>
+  <path d="M100 28c-11.5 3.6-19.5 14.3-19.5 27 0 12.6 7.9 23.3 19.3 27-4.6-7.2-7.2-15.8-7.2-25 0-10.4 2.9-19.9 8.1-27.6-.2-.9-.4-1.4-.7-1.4z" fill="#0f4c5c" opacity="0.9"/>
+  <circle cx="113" cy="46" r="3" fill="#b8801f"/>
 
   <!-- كتاب مفتوح -->
   <path d="M100 96c-14-11-33-14-45-12v46c12-2 31 1 45 12z" fill="url(#page)"/>
   <path d="M100 96c14-11 33-14 45-12v46c-12-2-31 1-45 12z" fill="url(#page)"/>
-  <path d="M100 96v46" stroke="#c9a227" stroke-width="3" stroke-linecap="round"/>
-  <path d="M64 98c8-1 17 1 25 5M64 108c8-1 17 1 25 5M64 118c8-1 17 1 25 5" stroke="#e6c469" stroke-width="2.2" stroke-linecap="round" opacity="0.85" fill="none"/>
-  <path d="M136 98c-8-1-17 1-25 5M136 108c-8-1-17 1-25 5M136 118c-8-1-17 1-25 5" stroke="#e6c469" stroke-width="2.2" stroke-linecap="round" opacity="0.85" fill="none"/>
+  <path d="M100 96v46" stroke="#b8801f" stroke-width="3" stroke-linecap="round"/>
+  <path d="M64 98c8-1 17 1 25 5M64 108c8-1 17 1 25 5M64 118c8-1 17 1 25 5" stroke="#d9b45e" stroke-width="2.2" stroke-linecap="round" opacity="0.85" fill="none"/>
+  <path d="M136 98c-8-1-17 1-25 5M136 108c-8-1-17 1-25 5M136 118c-8-1-17 1-25 5" stroke="#d9b45e" stroke-width="2.2" stroke-linecap="round" opacity="0.85" fill="none"/>
 
   <!-- قاعدة -->
-  <path d="M52 148h96" stroke="#c9a227" stroke-width="3" stroke-linecap="round"/>
-  <path d="M70 158h60" stroke="#c9a227" stroke-width="2" stroke-linecap="round" opacity="0.7"/>
+  <path d="M52 148h96" stroke="#b8801f" stroke-width="3" stroke-linecap="round"/>
+  <path d="M70 158h60" stroke="#b8801f" stroke-width="2" stroke-linecap="round" opacity="0.7"/>
 </svg>

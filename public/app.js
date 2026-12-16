@@ -599,9 +599,9 @@ async function renderReport() {
   let body = `
     <div class="card">
       ${secTitle('التقرير الأسبوعي', d.week_label)}
-      <div class="btn-row" style="margin-bottom:10px">
-        <button class="btn small outline" data-act="week-prev">‹ الأسبوع اللي فات</button>
-        <button class="btn small outline" data-act="week-next" ${d.week_offset >= 0 ? 'disabled' : ''}>الأسبوع الجاي ›</button>
+      <div class="week-nav">
+        <button class="btn small outline" data-act="week-prev">‹ اللي فات</button>
+        <button class="btn small outline" data-act="week-next" ${d.week_offset >= 0 ? 'disabled' : ''}>الجاي ›</button>
         <button class="btn small outline" data-act="week-now">الأسبوع الحالي</button>
       </div>`;
   if (d.can_filter_group && d.systems && d.systems.length) {
@@ -1803,8 +1803,8 @@ async function renderStudentReport() {
   const c = d.compare;
 
   const nav = `<div class="btn-row week-nav">
-      <button class="btn small outline" data-act="sr-week-prev">‹ الأسبوع اللي فات</button>
-      <button class="btn small outline" data-act="sr-week-next" ${S.sr.offset >= 0 ? 'disabled' : ''}>الأسبوع الجاي ›</button>
+      <button class="btn small outline" data-act="sr-week-prev">‹ اللي فات</button>
+      <button class="btn small outline" data-act="sr-week-next" ${S.sr.offset >= 0 ? 'disabled' : ''}>الجاي ›</button>
       ${S.sr.offset ? '<button class="btn small outline" data-act="sr-week-now">الأسبوع الحالي</button>' : ''}
     </div>`;
 
