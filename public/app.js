@@ -327,15 +327,21 @@ function honorCard(honor) {
       <div class="honor-stage">
         <div class="hs-title">المرحلة: ${esc(h.stage)}</div>
         ${h.empty
-          ? '<div class="hs-empty">لا يوجد طلاب في هذه المرحلة بعد</div>'
+          ? `<div class="hs-empty">${h.reason === 'no-points'
+              ? 'لسه محدش عنده نقاط الأسبوع ده — اللوحة بتظهر أول ما حد يفتح ورقة.'
+              : 'لا يوجد طلاب في هذه المرحلة بعد'}</div>`
           : h.top.map((s, i) => `
             <div class="hs-row">
               <span class="hs-medal m${i + 1}">${num(i + 1)}</span>
               <span class="hs-name">${esc(s.name)}${s.group_name ? `<small>${esc(s.group_name)}</small>` : ''}</span>
               <span class="hs-pts">${num(s.points)} <small>نقطة</small></span>
             </div>`).join('')}
-        ${h.me && h.me.rank > 3
-          ? `<div class="hs-me">مكانك: <b>${num(h.me.rank)}</b> من ${num(h.me.count)} — <b>${num(h.me.points)}</b> نقطة</div>`
+        ${!h.empty && h.me
+          ? h.me.points > 0
+            ? h.me.rank > 3
+              ? `<div class="hs-me">مكانك: <b>${num(h.me.rank)}</b> من ${num(h.me.count)} — <b>${num(h.me.points)}</b> نقطة</div>`
+              : ''
+            : '<div class="hs-me">لسه مفيش نقاط الأسبوع ده — أول ورقة تسجّلها بتبدأ العدّ.</div>'
           : ''}
       </div>`).join('')}
   </div>`;
