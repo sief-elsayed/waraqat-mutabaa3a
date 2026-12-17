@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS sheets (
   points       INTEGER NOT NULL DEFAULT 0,
   completion   INTEGER NOT NULL DEFAULT 0,
   updated_at   TEXT,
+  rev          INTEGER NOT NULL DEFAULT 0,
+  tapped_at    TEXT,
+  synced_late  INTEGER NOT NULL DEFAULT 0,
+  client_id    TEXT,
   UNIQUE (student_id, day)
 );
 
@@ -614,6 +618,12 @@ async function bootstrap() {
   await addColumnIfMissing('groups', 'grade', 'grade TEXT');
   await addColumnIfMissing('sheets', 'manual_hours', 'manual_hours {{REAL}}'.replace('{{REAL}}', db.engine === 'postgres' ? 'DOUBLE PRECISION' : 'REAL'));
   await addColumnIfMissing('sheets', 'timer_minutes', 'timer_minutes INTEGER NOT NULL DEFAULT 0');
+  // تسجيل أوفلاين: نسخة الصف (rev) لفضّ التعارض، ووقت الضغط، وهل اتزامنت متأخرة
+  await addColumnIfMissing('sheets', 'rev', 'rev INTEGER NOT NULL DEFAULT 0');
+  await addColumnIfMissing('sheets', 'tapped_at', 'tapped_at TEXT');
+  await addColumnIfMissing('sheets', 'synced_late', 'synced_late INTEGER NOT NULL DEFAULT 0');
+  // client_id: معرّف الضغطة من الجهاز — عشان إعادة الإرسال ما تتكررش
+  await addColumnIfMissing('sheets', 'client_id', 'client_id TEXT');
   // موديل المواد الجديد: نظام + صف + شعبة + هل بتتحسب في المجموع
   await addColumnIfMissing('groups', 'system', 'system TEXT');
   await addColumnIfMissing('groups', 'section', 'section TEXT');
