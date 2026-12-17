@@ -104,6 +104,9 @@ function fail(res, code, message) {
 // مهلة التعديل: يوم الورقة نفسه + اليوم اللي بعده، لكل الأدوار.
 // بعد كده الورقة للقراءة فقط (منعًا للتزوير، ولكي يبان مين سجّل ومين لأ).
 const EDIT_WINDOW_DAYS = 1;
+// تسجيل أوفلاين: بنقبل وقت ضغط قديم لحد كام يوم، وبنتجاهل وقت في المستقبل
+const TAP_MAX_AGE_DAYS = 3;
+const TAP_SKEW_MINUTES = 5;
 
 function editLock(date, today, verb = 'تعدل') {
   if (date < D.addDays(today, -EDIT_WINDOW_DAYS)) return `مش هينفع ${verb} ورقة أقدم من يوم.`;
@@ -183,6 +186,12 @@ function sheetRow(row) {
     points: row.points,
     completion: row.completion,
     updated_at: isoUtc(row.updated_at),
+    // rev بيزيد مع كل كتابة — الأساس اللي بيكشف تعارض القائد والطالب
+    rev: Number(row.rev || 0),
+    // وقت ضغط «حفظ» على جهاز الطالب (مش وقت وصول الطلب)
+    tapped_at: isoUtc(row.tapped_at),
+    // اتسجلت من برّه وقتها (أوفلاين) — بتظهر للقائد في التقرير
+    synced_late: !!row.synced_late,
   };
 }
 
@@ -533,10 +542,17 @@ router.post('/sheet', requireAuth, async (req, res) => {
   const isStudentRow = student.role === 'student' || !!student.is_student;
   if (!isStudentRow) return fail(res, 400, 'الورقة بتتسجل للطلاب بس.');
 
-  // قاعدة التعديل للكل (طالب، قائد، مشرف، أدمن): يوم الورقة نفسه أو اليوم اللي بعده بس.
-  // بعد كده الورقة للقراءة فقط — منعًا للتزوير، ولكي يبان مين سجّل ومين لأ.
-  const lock = editLock(date, today);
-  if (lock) return fail(res, 403, lock);
+  // قاعدة التعديل للكل: يوم الورقة نفسه أو اليوم اللي بعده بس.
+  // الحكم بيتاخد على **وقت الضغط على «حفظ»** (tapped_at) مش وقت وصول الطلب،
+  // عشان ورقة اتسجلت ١١:٥٠ بالليل واتزامنت ١٢:١٠ بعد نص الليل تبقى مقبولة.
+  const nowMs = Date.now();
+  let tapMs = Date.parse(String(body.tapped_at || '')) || 0;
+  if (!tapMs || tapMs > nowMs + TAP_SKEW_MINUTES * 60000) tapMs = nowMs; // ساعة الجهاز في المستقبل → دلوقتي
+  if (nowMs - tapMs > TAP_MAX_AGE_DAYS * 86400000) {
+    return fail(res, 403, 'مش هينفع تعدل ورقة أقدم من يوم.');
+  }
+  const tapDay = new Intl.DateTimeFormat('en-CA', { timeZone: D.TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(tapMs));
+  if (tapDay < date || tapDay > D.addDays(date, 1)) return fail(res, 403, 'مش هينفع تعدل ورقة أقدم من يوم.');
 
   const items = Array.isArray(body.items) ? body.items.filter((k) => D.ITEM_KEYS.has(k)) : [];
   const manual = Math.max(0, Math.min(24, Number(body.study_hours) || 0));
@@ -545,14 +561,51 @@ router.post('/sheet', requireAuth, async (req, res) => {
   const study = Math.round((manual + timerMinutes / 60) * 10) / 10;
   const calc = D.computeSheet(items, study, sleep);
 
+  // التعارض: الورقة اتغيرت بعد ما العميل فتحها؟ بنرجّع نسخة السيرفر ونسيب القرار للمستخدم.
+  const current = await db.prepare('SELECT * FROM sheets WHERE student_id = ? AND day = ?').get(student.id, date);
+  const curRev = current ? Number(current.rev || 0) : 0;
+  const hasBase = body.base_rev !== undefined && body.base_rev !== null && body.base_rev !== '';
+  const baseRev = hasBase ? Number(body.base_rev) : null;
+  const force = body.force === true || body.force === 1;
+  const clientId = String(body.client_id || '').slice(0, 64) || null;
+
+  // إعادة إرسال لنفس الضغطة (الاتصال قطع والعميل مش عارف إذا وصلت):
+  // بنرجّع اللي محفوظ زي ما هو، من غير كتابة تانية ومن غير تعارض.
+  if (clientId && current && current.client_id === clientId) {
+    return res.json({
+      ok: true,
+      duplicate: true,
+      date,
+      student: publicUser(student),
+      sheet: sheetRow(current),
+      calc,
+      rev: curRev,
+      synced_late: !!current.synced_late,
+    });
+  }
+  if (!force && current && (!hasBase || Number.isNaN(baseRev) || baseRev !== curRev)) {
+    return res.status(409).json({
+      error: 'الورقة اتعدلت من حد تاني بعد ما فتحتها.',
+      conflict: true,
+      rev: curRev,
+      current: sheetRow(current),
+    });
+  }
+
+  const rev = curRev + 1;
+  const late = tapDay !== today || nowMs - tapMs > 5 * 60000;
+  const tappedIso = new Date(tapMs).toISOString().slice(0, 19).replace('T', ' ');
+
   await db.prepare(
-    `INSERT INTO sheets (student_id, day, items, study_hours, manual_hours, timer_minutes, sleep_hours, points, completion, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,datetime('now'))
+    `INSERT INTO sheets (student_id, day, items, study_hours, manual_hours, timer_minutes, sleep_hours, points, completion, updated_at, rev, tapped_at, synced_late, client_id)
+     VALUES (?,?,?,?,?,?,?,?,?,datetime('now'),?,?,?,?)
      ON CONFLICT (student_id, day) DO UPDATE SET
        items = excluded.items, study_hours = excluded.study_hours, manual_hours = excluded.manual_hours,
        timer_minutes = excluded.timer_minutes, sleep_hours = excluded.sleep_hours,
-       points = excluded.points, completion = excluded.completion, updated_at = datetime('now')`
-  ).run(student.id, date, JSON.stringify(items), study, manual, timerMinutes, sleep, calc.points, calc.completion);
+       points = excluded.points, completion = excluded.completion, updated_at = datetime('now'),
+       rev = excluded.rev, tapped_at = excluded.tapped_at, synced_late = excluded.synced_late,
+       client_id = excluded.client_id`
+  ).run(student.id, date, JSON.stringify(items), study, manual, timerMinutes, sleep, calc.points, calc.completion, rev, tappedIso, late ? 1 : 0, clientId);
 
   res.json({
     ok: true,
@@ -560,6 +613,8 @@ router.post('/sheet', requireAuth, async (req, res) => {
     student: publicUser(student),
     sheet: sheetRow(await stmt.sheet.get(student.id, date)),
     calc,
+    rev,
+    synced_late: late,
   });
 });
 
