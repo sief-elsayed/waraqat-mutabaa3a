@@ -3,17 +3,34 @@
 /*
  * Service worker — بيخزّن هيكل التطبيق بس (HTML/CSS/JS/الشعار) عشان يفتح من غير نت.
  * ممنوع يخزّن أي حاجة من /api/ — عشان محدش يشوف علامات أو تقارير قديمة.
+ *
+ * استراتيجية الهيكل: الشبكة الأول والكاش احتياطي. التطبيق محتاج نت لبياناته
+ * أصلًا، فالشبكة الأول ما بتكلفش حاجة، وبتشيل نافذة «الكود القديم» اللي كانت
+ * بتخلي المستخدم يحتاج تحميلين عشان يشوف أي تعديل.
  */
 
-const CACHE = 'waraqat-shell-v7';
+const VERSION = 'v8';
+const CACHE = 'waraqat-shell-' + VERSION;
+
+// ملفات الهيكل اللي بتتغير مع كل نشر — دي اللي بتتاخد من الشبكة الأول
+const NETWORK_FIRST = [
+  '/',
+  '/index.html',
+  '/app.js',
+  '/styles.css',
+  '/daily-lines.js',
+  '/learn-ui.js',
+  '/manifest.json',
+  '/logo.svg',
+];
 
 const SHELL = [
   '/',
   '/index.html',
-  '/styles.css',
-  '/daily-lines.js',
-  '/app.js',
-  '/learn-ui.js',
+  '/styles.css?v=' + VERSION,
+  '/daily-lines.js?v=' + VERSION,
+  '/app.js?v=' + VERSION,
+  '/learn-ui.js?v=' + VERSION,
   '/logo.svg',
   '/manifest.json',
   '/icons/icon-192.png',
@@ -28,6 +45,7 @@ self.addEventListener('install', (event) => {
       await Promise.all(
         SHELL.map((url) => cache.add(new Request(url, { cache: 'reload' })).catch(() => null))
       );
+      // النسخة الجديدة تاخد مكان القديمة على طول
       await self.skipWaiting();
     })
   );
@@ -95,22 +113,29 @@ self.addEventListener('fetch', (event) => {
   // الـAPI ما بيتخزّن ولا بيترجع من الكاش أبدًا
   if (url.pathname.startsWith('/api/')) return;
 
-  // التنقل بين الصفحات: نجرب الشبكة الأول، ولو مفيش نت نرجّع الهيكل المخزّن
-  if (req.mode === 'navigate') {
+  // التنقل بين الصفحات والهيكل: نجرب الشبكة الأول، ولو فشلت نرجّع المخزّن
+  const isShell = req.mode === 'navigate' || NETWORK_FIRST.includes(url.pathname);
+  if (isShell) {
     event.respondWith(
       (async () => {
+        const cache = await caches.open(CACHE);
         try {
-          return await fetch(req);
+          // no-cache: تروح للسيرفر وتتفقّد الـETag بدل ما تاخد نسخة قديمة من كاش المتصفح
+          const res = await fetch(req, { cache: 'no-cache' });
+          if (res && res.ok && res.type === 'basic') cache.put(req, res.clone()).catch(() => {});
+          return res;
         } catch (_) {
-          const cache = await caches.open(CACHE);
-          return (await cache.match('/index.html')) || (await cache.match('/')) || Response.error();
+          const hit = await cache.match(req);
+          if (hit) return hit;
+          const shell = await cache.match('/index.html');
+          return shell || Response.error();
         }
       })()
     );
     return;
   }
 
-  // الملفات الثابتة: الكاش الأول وبعدها الشبكة
+  // باقي الملفات الثابتة (أيقونات): الكاش الأول وبعدها الشبكة
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
@@ -118,7 +143,7 @@ self.addEventListener('fetch', (event) => {
       if (hit) return hit;
       try {
         const res = await fetch(req);
-        if (res && res.ok && res.type === 'basic') cache.put(req, res.clone());
+        if (res && res.ok && res.type === 'basic') cache.put(req, res.clone()).catch(() => {});
         return res;
       } catch (_) {
         return Response.error();
