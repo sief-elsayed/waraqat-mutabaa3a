@@ -3,10 +3,20 @@ name: notify-cron
 # Why this file exists: the app runs on a Render Free instance that spins down
 # after 15 minutes without traffic, so an in-process timer cannot fire at Fajr or
 # Isha. This workflow is the outside trigger: it calls POST /api/cron/notify,
-# which runs one idempotent tick and catches up anything due since its last run.
+# which runs one idempotent tick and catches up anything due since its last run
+# (up to MAX_CATCHUP_MINUTES = 180 back, and it still sends a notification that is
+# up to STALE_MINUTES = 45 late).
+#
+# Why only two windows and not */10 all day: each Render workspace gets 750 Free
+# instance hours per month, a Free web service spends them while running, and if
+# they run out Render suspends every Free web service in the workspace until the
+# next month. A tick every 10 minutes never lets the service hit its 15-minute
+# idle threshold, so it would burn ~730 of the 750 hours on its own. These two
+# windows cover both prayers in Cairo (Africa/Cairo, UTC+2 winter / UTC+3 summer)
+# year-round for about 240 hours a month.
 #
 # Things a future reader needs to know:
-# - Schedules are UTC. The shortest allowed interval is 5 minutes, so */10 is fine.
+# - Schedules are UTC. The shortest allowed interval is 5 minutes.
 # - GitHub can delay a scheduled run under load, and some queued jobs are dropped
 #   outright. A missed fire is expected occasionally; the endpoint catches up.
 # - In a public repository GitHub disables scheduled workflows automatically after
@@ -19,7 +29,10 @@ name: notify-cron
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    # Fajr window: 01:00-04:50 UTC = 03:00-06:50 Cairo in winter, 04:00-07:50 in summer.
+    - cron: '*/10 1-4 * * *'
+    # Isha window: 16:00-19:50 UTC = 18:00-21:50 Cairo in winter, 19:00-22:50 in summer.
+    - cron: '*/10 16-19 * * *'
   workflow_dispatch:
 
 permissions: {}
