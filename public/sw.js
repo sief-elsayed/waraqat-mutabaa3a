@@ -9,8 +9,10 @@
  * بتخلي المستخدم يحتاج تحميلين عشان يشوف أي تعديل.
  */
 
-const VERSION = 'v8';
-const CACHE = 'waraqat-shell-' + VERSION;
+// رقم النسخة مرة واحدة: منه بيتكوّن اسم الكاش و?v= بتاع الملفات،
+// عشان الاتنين ما يختلفوش أبدًا (كان ?v=v8 مرة).
+const VERSION = 9;
+const CACHE = 'waraqat-shell-v' + VERSION;
 
 // ملفات الهيكل اللي بتتغير مع كل نشر — دي اللي بتتاخد من الشبكة الأول
 const NETWORK_FIRST = [
