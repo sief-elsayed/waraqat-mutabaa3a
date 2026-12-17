@@ -1,0 +1,54 @@
+name: notify-cron
+
+# Why this file exists: the app runs on a Render Free instance that spins down
+# after 15 minutes without traffic, so an in-process timer cannot fire at Fajr or
+# Isha. This workflow is the outside trigger: it calls POST /api/cron/notify,
+# which runs one idempotent tick and catches up anything due since its last run.
+#
+# Things a future reader needs to know:
+# - Schedules are UTC. The shortest allowed interval is 5 minutes, so */10 is fine.
+# - GitHub can delay a scheduled run under load, and some queued jobs are dropped
+#   outright. A missed fire is expected occasionally; the endpoint catches up.
+# - In a public repository GitHub disables scheduled workflows automatically after
+#   60 days with no repository activity, and they must be re-enabled by hand (or
+#   woken by any new commit). If ticks stop after a quiet couple of months, look
+#   here first: Actions tab, then re-enable the workflow.
+# - The token lives in the repo secret CRON_TOKEN and the Render env var
+#   CRON_TOKEN. It is sent in the request body, never in the URL, so it does not
+#   land in access logs. It is never written into this file.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: notify-cron
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: tick
+        env:
+          CRON_TOKEN: ${{ secrets.CRON_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CRON_TOKEN:-}" ]; then
+            echo "CRON_TOKEN secret is not set"; exit 1
+          fi
+          # cold start على Render المجاني بياخد لحد دقيقة
+          code=$(curl -sS -o "$RUNNER_TEMP/out.json" -w '%{http_code}' \
+            --max-time 90 --retry 2 --retry-delay 10 --retry-all-errors \
+            -X POST \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json' \
+            --data "{\"token\":\"${CRON_TOKEN}\"}" \
+            'https://waraqat-mutabaa3a.onrender.com/api/cron/notify')
+          echo "HTTP ${code}"
+          cat "$RUNNER_TEMP/out.json" || true
+          test "${code}" = "200"
