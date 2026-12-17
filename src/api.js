@@ -462,7 +462,18 @@ async function honorBoard(user, today) {
       scored.push({ id: s.id, name: s.name, group_name: s.group_name || null, points: w.points });
     }
     scored.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name, 'ar'));
-    const row = { stage, count: inStage.length, empty: inStage.length === 0, top: scored.slice(0, 3) };
+
+    // مفيش لوحة لو المرحلة فاضية، أو لو محدش فيها عنده نقاط الأسبوع ده —
+    // نفس المسار (empty) مع سبب مختلف، عشان الواجهة ما يبقاش عندها حالتين.
+    const noStudents = inStage.length === 0;
+    const noPoints = scored.every((s) => !(Number(s.points) > 0));
+    const row = {
+      stage,
+      count: inStage.length,
+      empty: noStudents || noPoints,
+      reason: noStudents ? 'no-students' : noPoints ? 'no-points' : null,
+      top: noStudents || noPoints ? [] : scored.slice(0, 3),
+    };
     // الطالب بيشوف مكانه هو لو مش في التلاتة الأوائل (من غير أسماء اللي فوقه)
     if (user.role === 'student') {
       const i = scored.findIndex((s) => s.id === user.id);
