@@ -4,7 +4,9 @@ const crypto = require('crypto');
 const express = require('express');
 const { db } = require('./db');
 const D = require('./domain');
+const DAILY = require('./daily');
 const { dayPrayers } = require('./prayer');
+const notify = require('./notify');
 
 const router = express.Router();
 const COOKIE = 'sid';
@@ -97,6 +99,15 @@ function ctxOf(u) {
 
 function fail(res, code, message) {
   return res.status(code).json({ error: message });
+}
+
+// مهلة التعديل: يوم الورقة نفسه + اليوم اللي بعده، لكل الأدوار.
+// بعد كده الورقة للقراءة فقط (منعًا للتزوير، ولكي يبان مين سجّل ومين لأ).
+const EDIT_WINDOW_DAYS = 1;
+
+function editLock(date, today, verb = 'تعدل') {
+  if (date < D.addDays(today, -EDIT_WINDOW_DAYS)) return `مش هينفع ${verb} ورقة أقدم من يوم.`;
+  return null;
 }
 
 async function requireAuth(req, res, next) {
@@ -313,7 +324,15 @@ router.get('/me', async (req, res) => {
 router.get('/home', requireAuth, async (req, res) => {
   const user = req.user;
   const today = D.todayStr();
-  const payload = { today, today_label: D.arabicDate(today), user: publicUser(user), unread: [], student: null, team: null };
+  const payload = {
+    today,
+    today_label: D.arabicDate(today),
+    user: publicUser(user),
+    unread: [],
+    student: null,
+    team: null,
+    daily: DAILY.dailyFor(today),
+  };
 
   payload.unread = (await stmt.unread.all(user.id)).map((m) => ({
     id: m.id,
@@ -414,8 +433,45 @@ router.get('/home', requireAuth, async (req, res) => {
       };
     }
   }
+  payload.honor = await honorBoard(user, today);
   res.json(payload);
 });
+
+/**
+ * لوحة الشرف — أول ٣ في كل مرحلة بالأسبوع الحالي (السبت → الجمعة).
+ * الطالب بيشوف مرحلته هو بس؛ القائد والمشرف والأدمن بيشوفوا المعهد كله.
+ */
+async function honorBoard(user, today) {
+  const start = D.weekStartOf(today);
+  const stageOf = (s) => s.stage || s.group_grade || null;
+  const myStage = user.stage || user.group_grade || null;
+
+  let roster = await stmt.allStudents.all();
+  let stages = D.GRADES.slice();
+  if (user.role === 'student') {
+    roster = roster.filter((s) => stageOf(s) === myStage);
+    stages = myStage ? [myStage] : [];
+  }
+
+  const out = [];
+  for (const stage of stages) {
+    const inStage = roster.filter((s) => stageOf(s) === stage);
+    const scored = [];
+    for (const s of inStage) {
+      const w = await weekTotals(s.id, start);
+      scored.push({ id: s.id, name: s.name, group_name: s.group_name || null, points: w.points });
+    }
+    scored.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name, 'ar'));
+    const row = { stage, count: inStage.length, empty: inStage.length === 0, top: scored.slice(0, 3) };
+    // الطالب بيشوف مكانه هو لو مش في التلاتة الأوائل (من غير أسماء اللي فوقه)
+    if (user.role === 'student') {
+      const i = scored.findIndex((s) => s.id === user.id);
+      if (i >= 0) row.me = { rank: i + 1, points: scored[i].points, count: scored.length };
+    }
+    out.push(row);
+  }
+  return out;
+}
 
 /* -------------------------------------------------------------------- sheet */
 
@@ -435,12 +491,14 @@ router.get('/sheet', requireAuth, async (req, res) => {
     student = list[0];
   }
   const sheet = sheetRow(await stmt.sheet.get(student.id, date));
+  const lock = editLock(date, today);
   res.json({
     date,
     date_label: D.arabicDate(date),
     today,
     student: publicUser(student),
-    editable: true,
+    editable: !lock,
+    lock_reason: lock,
     sheet,
     students: user.role === 'student' ? [] : (await visibleStudents(user, 'all')).map(publicUser),
   });
@@ -464,10 +522,10 @@ router.post('/sheet', requireAuth, async (req, res) => {
   const isStudentRow = student.role === 'student' || !!student.is_student;
   if (!isStudentRow) return fail(res, 400, 'الورقة بتتسجل للطلاب بس.');
 
-  // ورقة الشخص لنفسه بتاخد مهلة الطالب (7 أيام) حتى لو دوره قائد/مشرف، وغير كده 30 يوم للمشرفين
-  const ownSheet = Number(student.id) === Number(user.id);
-  const window = (user.role === 'student' || (ownSheet && user.is_student)) ? 7 : 30;
-  if (date < D.addDays(today, -window)) return fail(res, 400, `مينفعش تعدّل ورقة أقدم من ${window} يوم.`);
+  // قاعدة التعديل للكل (طالب، قائد، مشرف، أدمن): يوم الورقة نفسه أو اليوم اللي بعده بس.
+  // بعد كده الورقة للقراءة فقط — منعًا للتزوير، ولكي يبان مين سجّل ومين لأ.
+  const lock = editLock(date, today);
+  if (lock) return fail(res, 403, lock);
 
   const items = Array.isArray(body.items) ? body.items.filter((k) => D.ITEM_KEYS.has(k)) : [];
   const manual = Math.max(0, Math.min(24, Number(body.study_hours) || 0));
@@ -511,6 +569,10 @@ router.delete('/sheet/:id', requireAuth, async (req, res) => {
   if (!(user.role === 'admin' || ownsGroup)) {
     return fail(res, 403, 'مالكش صلاحية تمسح ورقة الطالب ده.');
   }
+
+  // المسح تعديل في السجل، فبياخد نفس المهلة: يوم الورقة أو اللي بعده بس.
+  const lock = editLock(row.day, D.todayStr(), 'تمسح');
+  if (lock) return fail(res, 403, lock);
 
   let items = [];
   try {
@@ -1657,6 +1719,79 @@ router.delete('/admin/subjects/:id', requireAuth, async (req, res) => {
   // بنقفلها مش بنمسحها: سجلات الطلاب القديمة بتفضل في مكانها
   await db.prepare('UPDATE subjects SET active = 0 WHERE id = ?').run(cur.id);
   res.json({ ok: true, id: cur.id, deactivated: true });
+});
+
+/* -------------------------------------------------------- تنبيهات الويب */
+
+// مفتاح VAPID العام + هل المستخدم عنده اشتراك شغال
+router.get('/push/key', requireAuth, async (req, res) => {
+  const v = await notify.ensureVapid();
+  const mine = await db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ? AND active = 1').get(req.user.id);
+  res.json({ public_key: v.publicKey, subscribed: Number(mine.n) > 0 });
+});
+
+// تسجيل جهاز (الاشتراك بييجي من المتصفح نفسه)
+router.post('/push/subscribe', requireAuth, async (req, res) => {
+  const body = req.body || {};
+  const sub = body.subscription || {};
+  const endpoint = String(sub.endpoint || '');
+  const keys = sub.keys || {};
+  if (!/^https:\/\/\S+$/.test(endpoint) || !keys.p256dh || !keys.auth) {
+    return fail(res, 400, 'اشتراك التنبيهات غير صالح.');
+  }
+  await db.prepare(
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, ua, active, created_at, last_seen_at)
+     VALUES (?,?,?,?,?,1,datetime('now'),datetime('now'))
+     ON CONFLICT (endpoint) DO UPDATE SET
+       user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth,
+       ua = excluded.ua, active = 1, last_seen_at = datetime('now')`
+  ).run(
+    req.user.id,
+    endpoint.slice(0, 800),
+    String(keys.p256dh).slice(0, 200),
+    String(keys.auth).slice(0, 200),
+    String(req.headers['user-agent'] || '').slice(0, 200)
+  );
+  res.json({ ok: true });
+});
+
+// إلغاء التسجيل من نفس الجهاز
+router.post('/push/unsubscribe', requireAuth, async (req, res) => {
+  const endpoint = String((req.body || {}).endpoint || '');
+  if (endpoint) {
+    await db.prepare('UPDATE push_subscriptions SET active = 0 WHERE endpoint = ? AND user_id = ?').run(endpoint, req.user.id);
+  }
+  res.json({ ok: true });
+});
+
+// تنبيه تجريبي لأجهزة المستخدم نفسه — عشان يتأكد إنه شغال فعلًا
+router.post('/push/test', requireAuth, async (req, res) => {
+  const result = await notify.sendRaw(req.user.id, {
+    title: 'تنبيه تجريبي',
+    body: 'لو وصلتك الرسالة دي، يبقى تنبيهات الفجر والعشاء شغالة على الجهاز ده.',
+    tag: 'test',
+    url: '/',
+  });
+  if (!result.devices) return fail(res, 400, 'مفيش جهاز مسجّل للتنبيهات.');
+  res.json({ ok: true, ...result });
+});
+
+/* الكرون الخارجي (GitHub Actions): مفيش جلسة هنا، التوكن هو المفتاح */
+router.all('/cron/notify', async (req, res) => {
+  const token = String(req.query.token || (req.body && req.body.token) || '');
+  const expected = await notify.cronToken();
+  const a = Buffer.from(token);
+  const b = Buffer.from(expected);
+  const same = a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!same) return fail(res, 403, 'توكن غير صحيح.');
+  const result = await notify.tick(new Date());
+  res.json({ ok: true, ...result });
+});
+
+/* حالة التنبيهات + التوكن — للأدمن بس */
+router.get('/admin/notify', requireAuth, async (req, res) => {
+  if (req.user.role !== 'admin') return fail(res, 403, 'ده للأدمن.');
+  res.json({ ...(await notify.status()), token: await notify.cronToken() });
 });
 
 /* ---------------------------------------------------------------- إعدادات */
