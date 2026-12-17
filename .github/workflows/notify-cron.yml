@@ -7,13 +7,20 @@ name: notify-cron
 # (up to MAX_CATCHUP_MINUTES = 180 back, and it still sends a notification that is
 # up to STALE_MINUTES = 45 late).
 #
-# Why only two windows and not */10 all day: each Render workspace gets 750 Free
+# Why two windows and not */10 all day: each Render workspace gets 750 Free
 # instance hours per month, a Free web service spends them while running, and if
 # they run out Render suspends every Free web service in the workspace until the
 # next month. A tick every 10 minutes never lets the service hit its 15-minute
-# idle threshold, so it would burn ~730 of the 750 hours on its own. These two
-# windows cover both prayers in Cairo (Africa/Cairo, UTC+2 winter / UTC+3 summer)
-# year-round for about 240 hours a month.
+# idle threshold, so all-day ticking would burn ~730 of the 750 hours on its own.
+# These two windows keep it awake 14 hours a day — about 426 hours a month on
+# average (392 in February, 434 in a 31-day month), roughly 57% of the allowance,
+# leaving ~324 hours for the other free service in this workspace.
+#
+# The windows, in UTC, and what they are for:
+#   01:00-04:50  Fajr. 03:00-06:50 Cairo in winter (UTC+2), 04:00-07:50 in summer.
+#   12:00-21:50  Study hours and Isha. 14:00-23:50 Cairo in winter, 15:00-00:50 in
+#                summer. This is when a student actually opens the app, so the
+#                instance is already awake and the cold-start page is the exception.
 #
 # Things a future reader needs to know:
 # - Schedules are UTC. The shortest allowed interval is 5 minutes.
@@ -29,10 +36,8 @@ name: notify-cron
 
 on:
   schedule:
-    # Fajr window: 01:00-04:50 UTC = 03:00-06:50 Cairo in winter, 04:00-07:50 in summer.
     - cron: '*/10 1-4 * * *'
-    # Isha window: 16:00-19:50 UTC = 18:00-21:50 Cairo in winter, 19:00-22:50 in summer.
-    - cron: '*/10 16-19 * * *'
+    - cron: '*/10 12-21 * * *'
   workflow_dispatch:
 
 permissions: {}
