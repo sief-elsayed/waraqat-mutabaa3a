@@ -7,6 +7,7 @@ const cookieParser = require('cookie-parser');
 const { db, bootstrap, ENGINE } = require('./src/db');
 const { seed, ensureSubjects } = require('./src/seed');
 const { router } = require('./src/api');
+const notify = require('./src/notify');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -26,6 +27,14 @@ app.get('/healthz', async (req, res) => {
   } catch (e) {
     res.status(503).json({ ok: false, engine: ENGINE, error: 'database unreachable' });
   }
+});
+
+// التقاط أي تنبيه فات: السيرفر على خطة مجانية بينام، فأول ما حد يفتح
+// التطبيق (أو الكرون يقرع) بنشوف إيه اللي استحق وإحنا نايمين.
+// مخنوقة جوّه maybeCatchUp (مرة في الدقيقة بالكتير).
+app.use((req, res, next) => {
+  notify.maybeCatchUp().catch(() => {});
+  next();
 });
 
 app.use('/api', router);
@@ -56,6 +65,14 @@ async function start() {
   const server = app.listen(PORT, HOST, () => {
     console.log(`ورقة المتابعة شغالة على http://${HOST}:${PORT} (db: ${ENGINE})`);
   });
+
+  // فحص تنبيهات عند البوت + كل دقيقة طول ما العملية صاحية
+  notify.ensureVapid().catch((e) => console.error('[push] vapid:', e && e.message));
+  notify.maybeCatchUp().catch(() => {});
+  const notifyTimer = setInterval(() => {
+    notify.maybeCatchUp().catch(() => {});
+  }, 60000);
+  notifyTimer.unref();
 
   const shutdown = async () => {
     server.close(async () => {
