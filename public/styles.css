@@ -721,3 +721,7 @@ table.rep tfoot td { font-weight: 900; color: var(--green); background: var(--ti
 .banner.ok-banner .b-head { color: var(--ok); }
 .banner.ok-banner .b-head .bar { background: var(--ok); }
 [data-theme="dark"] .banner.ok-banner { background: #17251c; border-color: #2c6a45; }
+
+/* شريط الرجوع — بيظهر في أي شاشة ليها شاشة قبلها */
+.nav-back { display: flex; margin: 0 0 10px; }
+.nav-back .btn { min-height: 38px; padding: 6px 16px; font-size: 13.5px; }

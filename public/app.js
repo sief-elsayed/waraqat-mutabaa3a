@@ -202,7 +202,9 @@ function renderLogin() {
       const me = await api('/api/me');
       S.config = me.config;
       S.today = me.config.today;
-      await go('home');
+      // بعد الدخول، الرئيسية هي نقطة البداية — مفيش «رجوع» لشاشة الدخول
+      navDepth = 0;
+      await go('home', { replace: true });
     } catch (ex) {
       err.textContent = ex.message;
       input.select();
@@ -261,9 +263,47 @@ function tabsHtml() {
 
 function shell(body) {
   document.body.className = 'view-' + S.view;
-  appEl.innerHTML = headerHtml() + tabsHtml() + `<div id="view">${body}</div>`;
+  appEl.innerHTML = headerHtml() + tabsHtml() + backRow() + `<div id="view">${body}</div>`;
   S.skelKind = null;
   dismissBoot();
+}
+
+/* --------------------------------------------------------- الرجوع للخلف */
+
+/* عمق التنقل: 0 = أول شاشة. زر «رجوع» بيظهر لما يكون فيه شاشة قبلها،
+   وبينادي history.back() — نفس اللي بيحصل بزر الرجوع في أندرويد. */
+let navDepth = 0;
+
+function navSnapshot() {
+  return {
+    view: S.view,
+    sheet: { date: S.sheet.date, studentId: S.sheet.studentId },
+    sr: { id: S.sr.id, offset: S.sr.offset },
+    sub: { id: S.sub.id },
+    cur: { subjectId: S.cur.subjectId, tab: S.cur.tab },
+  };
+}
+
+function navRestore(st) {
+  if (!st) return;
+  if (st.sheet) {
+    S.sheet.date = st.sheet.date || null;
+    S.sheet.studentId = st.sheet.studentId || null;
+  }
+  if (st.sr) {
+    S.sr.id = st.sr.id || null;
+    S.sr.offset = st.sr.offset || 0;
+  }
+  if (st.sub) S.sub.id = st.sub.id || null;
+  if (st.cur) {
+    S.cur.subjectId = st.cur.subjectId || null;
+    S.cur.tab = st.cur.tab || 'outline';
+  }
+}
+
+function backRow() {
+  if (navDepth <= 0) return '';
+  return `<div class="nav-back"><button class="btn small outline" data-act="nav-back">‹ رجوع</button></div>`;
 }
 
 /* هيكل فاضي بشكل المحتوى اللي جاي — بدل سبينر في نص صفحة فاضية.
@@ -1969,8 +2009,23 @@ function kindFor(view) {
   return 'list';
 }
 
-async function go(view) {
+async function go(view, opts) {
+  const fromHistory = !!(opts && opts.fromHistory);
+  const sameView = S.view === view && !fromHistory;
   S.view = view;
+  if (!fromHistory) {
+    // كل انتقال بيسجل خطوة في تاريخ المتصفح، فزر الرجوع (وأندرويد)
+    // بيرجع للشاشة اللي قبلها بدل ما يقفل التطبيق.
+    // أول شاشة بعد الدخول بتستبدل الحالة بدل ما تضيف خطوة.
+    try {
+      if (opts && opts.replace) {
+        history.replaceState(navSnapshot(), '', '#' + view);
+      } else {
+        history.pushState(navSnapshot(), '', '#' + view);
+        navDepth++;
+      }
+    } catch (_) {}
+  }
   // الهيكل بيظهر لحظة اللمس، مش بعد ما الطلب يبدأ
   if (S.me) loading(kindFor(view));
   try {
@@ -2153,6 +2208,10 @@ async function onClick(e) {
       S.group.editing = null;
       toast('اتحفظ ✓');
       return renderGroup();
+    }
+    if (act === 'nav-back') {
+      if (navDepth > 0) history.back();
+      return;
     }
     if (act === 'retry-view') return go(S.view);
     if (act === 'conflict-mine') {
@@ -2519,6 +2578,16 @@ async function renderStudentReport() {
 
 async function boot() {
   document.addEventListener('click', onClick);
+  window.addEventListener('popstate', (e) => {
+    navDepth = Math.max(0, navDepth - 1);
+    const st = e.state;
+    if (!st || !st.view) {
+      go('home', { fromHistory: true });
+      return;
+    }
+    navRestore(st);
+    go(st.view, { fromHistory: true });
+  });
   document.addEventListener('change', onChange);
   document.addEventListener('input', onInput);
   // أول ما النت يرجع، الطابور بيتبعت لوحده
@@ -2544,7 +2613,9 @@ async function boot() {
     })();
     if (stored) document.documentElement.dataset.theme = stored;
     if (me.settings && me.settings.theme) document.documentElement.dataset.theme = me.settings.theme;
-    await go(bootView() || 'home');
+    // أول شاشة بتحل مكان الحالة الحالية، فمفيش «رجوع» منها
+    navDepth = 0;
+    await go(bootView() || 'home', { replace: true });
     syncQueue().catch(() => {});
   } catch (e) {
     // من غير نت: بدل كارت «مفيش نت» اللي ما بيعملش حاجة، بنفتح الورقة من
