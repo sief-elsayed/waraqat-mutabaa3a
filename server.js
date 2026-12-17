@@ -38,12 +38,26 @@ app.use((req, res, next) => {
 });
 
 app.use('/api', router);
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', extensions: ['html'] }));
+// الملفات الثابتة: no-cache + ETag — إعادة التحقق رخيصة (304)، ومفيش نسخة
+// قديمة محفوظة في كاش المتصفح لمدة ساعة بعد أي نشر.
+const PUBLIC_DIR = path.join(__dirname, 'public');
+app.use(
+  express.static(PUBLIC_DIR, {
+    etag: true,
+    lastModified: true,
+    maxAge: 0,
+    extensions: ['html'],
+    setHeaders(res) {
+      res.setHeader('Cache-Control', 'no-cache');
+    },
+  })
+);
 
 // أي مسار تاني بيرجع الواجهة (صفحة واحدة)
 app.use((req, res, next) => {
   if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
 });
 
 // eslint-disable-next-line no-unused-vars
