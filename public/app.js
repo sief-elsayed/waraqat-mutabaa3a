@@ -269,17 +269,108 @@ function loading() {
 
 /* -------------------------------------------------------------------- home */
 
+/* ------------------------------------------------------------ حديث اليوم */
+
+/* حديث/ذكر اليوم — من ملف التطبيق نفسه (public/daily-lines.js)، فبيشتغل من غير نت.
+   بيتغيّر لوحده كل يوم بالتاريخ، وزرار التحديث بيقلّب على اللي بعده. */
+function dailyToday() {
+  if (S.today) return S.today;
+  const tz = (S.config && S.config.timezone) || 'Africa/Cairo';
+  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+function dailyOffset(day) {
+  try {
+    const saved = JSON.parse(localStorage.getItem('daily_off') || 'null');
+    if (saved && saved.day === day) return Number(saved.n) || 0;
+  } catch (_) {}
+  return 0;
+}
+
+function dailyItem(offset) {
+  const data = window.DAILY_LINES;
+  if (!data || typeof data.dailyFor !== 'function') return null;
+  return data.dailyFor(dailyToday(), offset);
+}
+
+const SPARK =
+  '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 1.6l2 6.4 6.4 2-6.4 2-2 6.4-2-6.4-6.4-2 6.4-2z" fill="currentColor"/></svg>';
+
+const REFRESH =
+  '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6"/></svg>';
+
+function dailyLabel(item) {
+  if (!item) return '';
+  if (item.kind === 'ذكر') return 'ذكر';
+  if (item.kind === 'آية') return 'آية';
+  return 'حديث شريف';
+}
+
+function dailyCard() {
+  const item = dailyItem(dailyOffset(dailyToday()));
+  if (!item) return '';
+  return `<div class="daily-card" id="daily-card">
+    <div class="dc-head"><span class="dc-spark" aria-hidden="true">${SPARK}</span><b>${esc(dailyLabel(item))}:</b></div>
+    <div class="dc-text">${esc(item.text)}</div>
+    ${item.src ? `<div class="dc-src">(${esc(item.src)})</div>` : ''}
+    <button class="dc-refresh" data-act="daily-refresh" aria-label="اقتراح تاني" title="اقتراح تاني">${REFRESH}</button>
+  </div>`;
+}
+
+/* ----------------------------------------------------------- لوحة الشرف */
+
+function honorCard(honor) {
+  if (!honor || !honor.length) return '';
+  return `<div class="card honor-card">
+    ${secTitle('لوحة الشرف — أبطال الأسبوع', 'أول ٣ على كل مرحلة')}
+    ${honor.map((h) => `
+      <div class="honor-stage">
+        <div class="hs-title">المرحلة: ${esc(h.stage)}</div>
+        ${h.empty
+          ? '<div class="hs-empty">لا يوجد طلاب في هذه المرحلة بعد</div>'
+          : h.top.map((s, i) => `
+            <div class="hs-row">
+              <span class="hs-medal m${i + 1}">${num(i + 1)}</span>
+              <span class="hs-name">${esc(s.name)}${s.group_name ? `<small>${esc(s.group_name)}</small>` : ''}</span>
+              <span class="hs-pts">${num(s.points)} <small>نقطة</small></span>
+            </div>`).join('')}
+        ${h.me && h.me.rank > 3
+          ? `<div class="hs-me">مكانك: <b>${num(h.me.rank)}</b> من ${num(h.me.count)} — <b>${num(h.me.points)}</b> نقطة</div>`
+          : ''}
+      </div>`).join('')}
+  </div>`;
+}
+
+/* ------------------------------------- متابعة التزام الطلاب (للمشرفين بس) */
+
+function commitmentCard(students) {
+  if (!students || !students.length) return '';
+  const shown = students.slice(0, 12);
+  return `<div class="card">
+    ${secTitle('متابعة التزام الطلاب وتفاصيلهم', `${num(students.length)} طالب`)}
+    <p class="hint">اضغط «التفاصيل» لأي طالب لعرض ما أنجزه وما لم ينجزه.</p>
+    ${shown.map((s) => `
+      <div class="cm-row">
+        <div class="nm"><b>${esc(s.name)}</b><span>${esc(s.group_name || '')}${s.saved_today ? ` · مذاكرة النهارده ${num(s.today_study)} س` : ' · ما سجلش النهارده'}</span></div>
+        <div class="val">${num(s.week_points)}<small>نقطة/أسبوع</small></div>
+        <button class="btn small outline" data-act="stu-report" data-student="${s.id}">التفاصيل</button>
+      </div>`).join('')}
+    ${students.length > shown.length ? `<div class="btn-row end" style="margin-top:8px"><button class="btn small outline" data-act="go" data-view="group">شوف الباقي</button></div>` : ''}
+  </div>`;
+}
+
 async function renderHome() {
   loading();
   const d = await api('/api/home');
   S.today = d.today;
   S.home = d;
   const u = S.me;
-  let body = offlineBanner() + installCard();
 
+  // التنبيهات: الرسايل المثبّتة والجديدة
+  let alerts = '';
   const pinned = d.unread.filter((m) => m.pinned);
   if (pinned.length) {
-    body += pinned
+    alerts += pinned
       .map(
         (m) => `
       <div class="banner">
@@ -293,21 +384,27 @@ async function renderHome() {
       .join('');
   }
   if (!pinned.length && d.unread.length) {
-    body += `<div class="card tight"><div class="person-row"><div class="nm"><b>عندك ${d.unread.length} رسالة جديدة</b><span>افتح صفحة الرسائل عشان تشوفها</span></div><button class="btn small" data-act="go" data-view="messages">الرسائل</button></div></div>`;
+    alerts += `<div class="card tight"><div class="person-row"><div class="nm"><b>عندك ${d.unread.length} رسالة جديدة</b><span>افتح صفحة الرسائل عشان تشوفها</span></div><button class="btn small" data-act="go" data-view="messages">الرسائل</button></div></div>`;
   }
 
+  let notice = '';
   if (SUBJECTS_UI && d.context_notice && d.context_notice.kind === 'section_missing') {
-    body += `<div class="banner warn">
+    notice = `<div class="banner warn">
       <div class="b-head"><span class="bar"></span>${esc(d.context_notice.title)}</div>
       <div class="b-body">${esc(d.context_notice.body)}</div>
     </div>`;
   }
 
+  // الترتيب مقصود: سطر اليوم فوق، وبعده العدادات الأربعة على أول شاشة.
+  // كارت التثبيت والرسايل والكروت اليومية بينزلوا تحتها عشان ما يزقّوش الأرقام.
+  let stats = '';
+  let afterStats = '';
+  let main = '';
+
   if (u.role === 'student') {
     const s = d.student;
     const study = s.today_study;
-    body += daySections(s.day);
-    body += `
+    stats = `
       <div class="stats">
         <div class="stat"><div class="num">${num(s.week_points)}</div><div class="cap">نقاط الأسبوع</div></div>
         <div class="stat"><div class="num">${num(s.streak)} ${FLAME}</div><div class="cap">أيام متواصلة</div></div>
@@ -315,8 +412,10 @@ async function renderHome() {
         <div class="stat ${study < (S.config.targetStudy || 6) ? 'warn' : ''}"><div class="num">${num(study)}<small>/${num(S.config.targetStudy || 6)}</small></div><div class="cap">ساعات المذاكرة اليوم</div></div>
       </div>
       <div class="progress-wrap"><div class="progress-track"><div class="progress-fill" style="width:${pct(s.today_completion, 100)}%"></div></div></div>
-      ${!s.today_saved ? `<div class="card tight"><div class="person-row"><div class="nm"><b class="warn-text">لسه ما سجلتش ورقة النهارده</b><span>دقيقة واحدة وتخلص</span></div><button class="btn small" data-act="go" data-view="sheet">افتح الورقة</button></div></div>` : ''}
-      <div class="card">
+      ${!s.today_saved ? `<div class="card tight"><div class="person-row"><div class="nm"><b class="warn-text">لسه ما سجلتش ورقة النهارده</b><span>دقيقة واحدة وتخلص</span></div><button class="btn small" data-act="go" data-view="sheet">افتح الورقة</button></div></div>` : ''}`;
+    main =
+      daySections(s.day) +
+      `<div class="card">
         ${secTitle('ترتيب مجموعتي', s.rank ? `أنت ${s.rank} من ${s.group_size}` : '')}
         ${s.rank_list.map((r) => `
           <div class="rank-row ${r.is_me ? 'me' : ''}">
@@ -328,7 +427,7 @@ async function renderHome() {
       </div>`;
   } else {
     const t = d.team;
-    body += `
+    stats = `
       <div class="stats">
         <div class="stat"><div class="num">${num(t.total_students)}</div><div class="cap">عدد الطلاب</div></div>
         <div class="stat"><div class="num">${num(t.saved_today)}<small>/${num(t.total_students)}</small></div><div class="cap">سجلوا ورقة النهارده</div></div>
@@ -337,7 +436,7 @@ async function renderHome() {
       </div>`;
 
     if (t.groups.length > 1) {
-      body += `<div class="card">${secTitle('المجموعات')}
+      main += `<div class="card">${secTitle('المجموعات')}
         ${t.groups.map((g) => `
           <div class="person-row">
             <div class="nm"><b>${esc(g.name)}</b><span>${esc(metaLine([!(g.name || '').includes(g.grade) ? g.grade : null, 'قائدها: ' + g.leader_name, studentsCount(g.students)]))}</span></div>
@@ -346,7 +445,7 @@ async function renderHome() {
       </div>`;
     }
 
-    body += `<div class="card">${secTitle('الطلاب', 'الأسبوع الحالي')}
+    main += `<div class="card">${secTitle('الطلاب', 'الأسبوع الحالي')}
       ${t.students.slice(0, 15).map((s) => `
         <div class="person-row">
           <div class="nm"><b>${esc(s.name)}</b><span>${esc(s.group_name || '')}${s.saved_today ? ` · مذاكرة النهارده ${num(s.today_study)} س` : ' · ما سجلش النهارده'}</span></div>
@@ -357,6 +456,21 @@ async function renderHome() {
       ${t.students.length > 15 ? `<div class="btn-row end" style="margin-top:8px"><button class="btn small outline" data-act="go" data-view="group">شوف الكل</button></div>` : ''}
     </div>`;
   }
+
+  const honor = honorCard(d.honor);
+  const commitment = u.role === 'student' ? '' : commitmentCard((d.team && d.team.students) || []);
+
+  const body =
+    offlineBanner() +
+    dailyCard() +
+    stats +
+    afterStats +
+    notice +
+    alerts +
+    honor +
+    installCard() +
+    main +
+    commitment;
 
   shell(body);
   startTicker();
@@ -381,8 +495,18 @@ async function renderSheet() {
   const checked = new Set(sheet.items || []);
   const isToday = d.date === d.today;
   const isYesterday = d.date === new Intl.DateTimeFormat('en-CA', { timeZone: S.config.timezone }).format(new Date(Date.now() - 86400000));
+  // الورقة بتتعدل في يومها أو اليوم اللي بعده بس (السيرفر هو اللي بيحكم، والواجهة بتوضّح السبب)
+  const locked = d.editable === false;
+  const lockReason = d.lock_reason || 'مش هينفع تعدل ورقة أقدم من يوم.';
 
-  let body = `
+  let body = locked
+    ? `<div class="banner warn">
+        <div class="b-head"><span class="bar"></span>الورقة للقراءة بس</div>
+        <div class="b-body">${esc(lockReason)}<br><span class="hint">التسجيل متاح في يوم الورقة نفسه أو اليوم اللي بعده، عشان يبان مين سجّل ومين لأ.</span></div>
+      </div>`
+    : '';
+
+  body += `
     <div class="card">
       ${secTitle('ورقة المتابعة', d.student.name)}
       <div class="field"><label>اليوم</label>
@@ -410,7 +534,7 @@ async function renderSheet() {
       <div class="checks">
         ${sec.items.map((it) => `
           <label class="chk">
-            <input type="checkbox" data-key="${it.key}" ${checked.has(it.key) ? 'checked' : ''}>
+            <input type="checkbox" data-key="${it.key}" ${checked.has(it.key) ? 'checked' : ''}${locked ? ' disabled' : ''}>
             <span>${esc(it.label)}</span>
           </label>`).join('')}
       </div></div>`;
@@ -421,22 +545,24 @@ async function renderSheet() {
       ${secTitle('المذاكرة والنوم')}
       <div class="field">
         <label>ساعات المذاكرة المكتوبة (المطلوب ${num(S.config.targetStudy)} على الأقل)</label>
-        <input type="number" class="input" id="study" min="0" max="24" step="0.5" value="${sheet.manual_hours == null ? '' : num(sheet.manual_hours)}" inputmode="decimal">
+        <input type="number" class="input" id="study" min="0" max="24" step="0.5" value="${sheet.manual_hours == null ? '' : num(sheet.manual_hours)}" inputmode="decimal"${locked ? ' disabled' : ''}>
       </div>
       ${sheet.timer_minutes ? `<div class="hint">+ ${fmtMin(sheet.timer_minutes)} من مؤقّت المذاكرة = <b>${num(sheet.study_hours)} ساعة</b> إجمالي النهارده</div>` : ''}
       <div class="field">
         <label>ساعات النوم</label>
-        <input type="number" class="input" id="sleep" min="0" max="24" step="0.5" value="${sheet.sleep_hours === '' ? '' : num(sheet.sleep_hours)}" inputmode="decimal">
+        <input type="number" class="input" id="sleep" min="0" max="24" step="0.5" value="${sheet.sleep_hours === '' ? '' : num(sheet.sleep_hours)}" inputmode="decimal"${locked ? ' disabled' : ''}>
       </div>
       <div class="hint" id="short-hint"></div>
     </div>
 
-    <div class="save-bar">
+    ${locked
+      ? `<div class="save-bar locked"><div class="pts">${esc(lockReason)}</div></div>`
+      : `<div class="save-bar">
       <div class="pts">النقاط المتوقعة: <b id="preview-pts">0</b></div>
       <button class="btn" data-act="save-sheet">حفظ</button>
-    </div>`;
+    </div>`}`;
 
-  if (S.sheet.id && (S.me.role === 'leader' || S.me.role === 'admin')) {
+  if (S.sheet.id && !locked && (S.me.role === 'leader' || S.me.role === 'admin')) {
     body += `
     <div class="card">
       ${secTitle('مسح الورقة')}
@@ -1355,6 +1481,105 @@ function startTicker() {
 
 /* ---------------------------------------------------------------- إعدادات */
 
+/* --------------------------------------------------------------- تنبيهات */
+
+function urlB64ToUint8Array(base64) {
+  const pad = '='.repeat((4 - (base64.length % 4)) % 4);
+  const raw = atob((base64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function pushSupported() {
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+
+/* حالة التنبيهات على الجهاز ده + نص صريح عن حدود كل نظام */
+async function pushCard() {
+  const isAdmin = S.me && S.me.role === 'admin';
+  let key = null;
+  try {
+    key = await api('/api/push/key');
+  } catch (_) {
+    key = null;
+  }
+
+  let note = '';
+  let action = '';
+  const ios = isIOS();
+  const installed = isStandalone();
+
+  if (!pushSupported()) {
+    note = ios && !installed
+      ? 'على الآيفون: التنبيهات بتشتغل بس بعد ما تضيف التطبيق للشاشة الرئيسية (زرار المشاركة ← «إضافة إلى الشاشة الرئيسية»)، وبعد كده افتحه من الأيقونة وشغّل التنبيهات من هنا. لازم كمان iOS 16.4 أو أحدث.'
+      : 'المتصفح ده مش بيدعم تنبيهات الويب.';
+  } else if (Notification.permission === 'denied') {
+    note = 'التنبيهات مقفولة من إعدادات المتصفح. افتحها من إعدادات الموقع في المتصفح، وبعدها شغّلها من هنا.';
+  } else if (key && key.subscribed) {
+    note = 'التنبيهات شغالة على الجهاز ده.';
+    action = `<button class="btn small outline" data-act="push-test">جرّب التنبيه</button>
+      <button class="btn small outline" data-act="push-off">اقفل التنبيهات</button>`;
+  } else {
+    note = 'التنبيهات مش مفعّلة على الجهاز ده.';
+    action = `<button class="btn small" data-act="push-on">شغّل التنبيهات</button>`;
+  }
+
+  return `<div class="card">
+    ${secTitle('تنبيهات الفجر والعشاء')}
+    <p class="hint">مع الفجر: ذكر وأذكار الصباح وجملة تحفيز. ومع العشاء: تذكير لو ورقة النهارده لسه فاضية — ولو مسجلها مفيش تنبيه.</p>
+    <div class="kv"><span>الجهاز ده</span><b>${esc(pushSupported() ? 'مدعوم' : 'مش مدعوم')}</b></div>
+    <p class="hint" id="push-state">${esc(note)}</p>
+    <div class="btn-row end">${action}</div>
+    <div class="hint">المواقيت بتتحسب من موقعك في الإعدادات فوق، ولو مش محدد فبمواقيت القاهرة. التنبيه بيوصل والتطبيق مقفول كمان (أندرويد، وأيفون بعد الإضافة للشاشة الرئيسية).</div>
+    ${isAdmin ? `<div class="hint" id="cron-line">الكرون: <bdi id="cron-token">…</bdi></div>` : ''}
+  </div>`;
+}
+
+async function enablePush() {
+  if (!pushSupported()) return;
+  try {
+    const key = (await api('/api/push/key')).public_key;
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      toast('لازم تسمح بالتنبيهات من المتصفح.');
+      return renderSettings();
+    }
+    const reg = await navigator.serviceWorker.ready;
+    const existing = await reg.pushManager.getSubscription();
+    const sub = existing || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(key) }));
+    await api('/api/push/subscribe', { body: { subscription: sub.toJSON() } });
+    toast('التنبيهات اتشغلت.');
+  } catch (e) {
+    toast(e.message || 'مش عارفين نشغّل التنبيهات على الجهاز ده.');
+  }
+  return renderSettings();
+}
+
+async function disablePush() {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      await api('/api/push/unsubscribe', { body: { endpoint: sub.endpoint } });
+      await sub.unsubscribe();
+    }
+    toast('التنبيهات اتقفلت.');
+  } catch (e) {
+    toast(e.message || 'حصل خطأ.');
+  }
+  return renderSettings();
+}
+
+async function testPush() {
+  try {
+    const r = await api('/api/push/test', { body: {} });
+    toast(r.delivered ? `اتبعت لـ ${r.delivered} جهاز.` : 'التنبيه اتبعت بس مش وصل — شوف إعدادات المتصفح.');
+  } catch (e) {
+    toast(e.message || 'مش عارفين نبعت تنبيه تجريبي.');
+  }
+}
+
 async function renderSettings() {
   loading();
   const s = await api('/api/settings');
@@ -1388,6 +1613,8 @@ async function renderSettings() {
       <div class="hint">لو مكتبتش إحداثيات، المواقيت بتتحسب على ${esc(s.default_location.city)}.</div>
     </div>
 
+    ${await pushCard()}
+
     <div class="card">
       ${secTitle('حسابك')}
       <div class="kv"><span>الاسم</span><b>${esc(S.me.name)}</b></div>
@@ -1397,6 +1624,20 @@ async function renderSettings() {
     </div>`;
 
   shell(body);
+
+  // الأدمن بس: توكن الكرون الخارجي (GitHub Actions) وحالة آخر إرسال
+  if (S.me && S.me.role === 'admin') {
+    const el = document.getElementById('cron-token');
+    if (el) {
+      try {
+        const st = await api('/api/admin/notify');
+        el.textContent = st.token;
+        el.title = `آخر تشغيل: ${st.watermark || '—'} · أجهزة مسجّلة: ${st.subscriptions}`;
+      } catch (_) {
+        el.textContent = '—';
+      }
+    }
+  }
 }
 
 async function setTheme(theme) {
@@ -1590,6 +1831,19 @@ async function onClick(e) {
       S.group.editing = null;
       toast('اتحفظ ✓');
       return renderGroup();
+    }
+    if (act === 'push-on') return enablePush();
+    if (act === 'push-off') return disablePush();
+    if (act === 'push-test') return testPush();
+    if (act === 'daily-refresh') {
+      const day = dailyToday();
+      const next = dailyOffset(day) + 1;
+      try {
+        localStorage.setItem('daily_off', JSON.stringify({ day, n: next }));
+      } catch (_) {}
+      const card = document.getElementById('daily-card');
+      if (card) card.outerHTML = dailyCard();
+      return;
     }
     if (act === 'save-sheet') return saveSheet(el);
     if (act === 'delete-sheet') return deleteSheet(el);
