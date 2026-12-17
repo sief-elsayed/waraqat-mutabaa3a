@@ -662,3 +662,56 @@ table.rep tfoot td { font-weight: 900; color: var(--green); background: var(--ti
 
 .chk-inline{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);cursor:pointer}
 .chk-inline input{width:16px;height:16px;accent-color:var(--green)}
+
+/* ------------------------------------------------------- حركة وانتقالات */
+
+/* شاشة الإقلاع — نفس لون السطح اللي وراها، فبتحس إنها نفس الشاشة بتكمل */
+.boot {
+  position: fixed; inset: 0; z-index: 90; display: grid; place-items: center;
+  background: radial-gradient(circle at 50% 40%, #fdfcf7 0%, var(--paper) 55%, #ece4d6 100%);
+  opacity: 1; transition: opacity .28s ease; pointer-events: none;
+}
+.boot.boot-done { opacity: 0; }
+.boot.boot-gone { display: none; }
+.boot-inner { display: grid; justify-items: center; gap: 10px; }
+.boot-logo {
+  width: 116px; height: 116px; border-radius: 50%; background: #fff;
+  box-shadow: 0 10px 26px rgba(120,100,40,.18);
+  animation: bootLogo .38s cubic-bezier(.2,.9,.25,1) both;
+}
+.boot-name { font-size: 13px; font-weight: 800; color: var(--green); opacity: .85; animation: bootName .4s ease .12s both; }
+@keyframes bootLogo { from { opacity: 0; transform: scale(.84) translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes bootName { from { opacity: 0; transform: translateY(5px); } to { opacity: .85; transform: none; } }
+
+/* تبديل الشاشات: دوبان خفيف. بدون transform عشان الشريط الثابت (save-bar)
+   ما يبقاش محبوس جوه الشاشة اللي بتتحرك. */
+#view { animation: viewIn .18s ease-out both; }
+@keyframes viewIn { from { opacity: 0; } to { opacity: 1; } }
+
+/* هياكل التحميل — شكل المحتوى الجاي، والمساحة محجوزة من الأول */
+.skel { display: grid; gap: 12px; }
+.sk {
+  border-radius: 16px; background: linear-gradient(100deg, #e9e2d4 28%, #f6f1e7 48%, #e9e2d4 68%);
+  background-size: 220% 100%; animation: shimmer 1.15s linear infinite;
+}
+.sk-line, .sk-tall, .sk-stat, .sk-row { width: 100%; }
+.sk-row { height: 52px; }
+.sk-stat { height: 92px; }
+.sk-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@keyframes shimmer { from { background-position: 130% 0; } to { background-position: -50% 0; } }
+[data-theme="dark"] .sk { background-image: linear-gradient(100deg, #232a22 28%, #2d352b 48%, #232a22 68%); }
+
+/* رد فعل فوري للمس */
+.btn, .tab, .pill, .icon-btn, .dc-refresh, .chk {
+  transition: transform .1s ease, background-color .16s ease, color .16s ease;
+  touch-action: manipulation;
+}
+.btn:active { transform: translateY(1px) scale(.985); }
+.tab:active, .pill:active, .icon-btn:active, .dc-refresh:active { transform: scale(.96); }
+
+/* احترام prefers-reduced-motion: كل حاجة توصل فورًا */
+@media (prefers-reduced-motion: reduce) {
+  .boot, .boot-logo, .boot-name, #view, .sk { animation: none !important; transition: none !important; }
+  .btn, .tab, .pill, .icon-btn, .dc-refresh, .chk { transition: none !important; }
+  .btn:active, .tab:active, .pill:active, .icon-btn:active, .dc-refresh:active { transform: none !important; }
+}

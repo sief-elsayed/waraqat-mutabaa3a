@@ -19,6 +19,14 @@
 <meta name="application-name" content="المتابعة">
 </head>
 <body class="view-login">
+  <!-- شاشة الإقلاع: الشعار بيدخل بحركة قصيرة ويدوب في المحتوى.
+       pointer-events: none دايمًا، فما بتمنعش أي لمسة على التطبيق تحتها. -->
+  <div id="boot" class="boot" aria-hidden="true">
+    <div class="boot-inner">
+      <img class="boot-logo" src="/logo.svg" alt="">
+      <div class="boot-name">ورقة المتابعة</div>
+    </div>
+  </div>
   <div id="app" class="app"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/daily-lines.js"></script>
@@ -30,6 +38,13 @@
         navigator.serviceWorker.register('/sw.js').catch(function () {});
       });
     }
+    // شبكة أمان: لو أي حاجة اتعلّقت، شاشة الإقلاع بتتشال بعد 0.9 ثانية مهما حصل
+    setTimeout(function () {
+      var b = document.getElementById('boot');
+      if (!b || b.classList.contains('boot-done')) return;
+      b.classList.add('boot-done');
+      setTimeout(function () { b.classList.add('boot-gone'); }, 320);
+    }, 900);
   </script>
 </body>
 </html>

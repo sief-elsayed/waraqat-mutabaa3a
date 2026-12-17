@@ -261,10 +261,67 @@ function tabsHtml() {
 function shell(body) {
   document.body.className = 'view-' + S.view;
   appEl.innerHTML = headerHtml() + tabsHtml() + `<div id="view">${body}</div>`;
+  S.skelKind = null;
+  dismissBoot();
 }
 
-function loading() {
-  shell('<div class="spinner">لحظة…</div>');
+/* هيكل فاضي بشكل المحتوى اللي جاي — بدل سبينر في نص صفحة فاضية.
+   المساحة محجوزة من أول لحظة، فمفيش قفزة لما البيانات توصل. */
+function skeleton(kind) {
+  if (kind === 'sheet') {
+    return `<div class="sk sk-line" style="height:86px"></div>
+      <div class="sk sk-tall" style="height:150px"></div>
+      <div class="sk sk-tall" style="height:150px"></div>
+      <div class="sk sk-tall" style="height:110px"></div>`;
+  }
+  if (kind === 'list') {
+    return `<div class="sk sk-line" style="height:52px"></div>
+      ${'<div class="sk sk-row"></div>'.repeat(6)}`;
+  }
+  return `<div class="sk sk-line" style="height:64px"></div>
+    <div class="sk-grid"><div class="sk sk-stat"></div><div class="sk sk-stat"></div>
+    <div class="sk sk-stat"></div><div class="sk sk-stat"></div></div>
+    <div class="sk sk-tall" style="height:132px"></div>
+    <div class="sk sk-tall" style="height:132px"></div>`;
+}
+
+function loading(kind) {
+  const k = kind || 'home';
+  // لو نفس الهيكل معروض أصلًا (مثلًا go() عرضه قبل ما الطلب يبدأ) مانعيدهوش
+  if (S.skelKind === k && document.querySelector('#view .skel')) return;
+  S.skelKind = k;
+  shell(`<div class="skel" aria-busy="true">${skeleton(k)}</div>`);
+}
+
+/* ------------------------------------------------------------ شاشة الإقلاع */
+
+const BOOT_AT = Date.now();
+let bootHidden = false;
+
+function reducedMotion() {
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch (_) {
+    return false;
+  }
+}
+
+/* الشعار بيدخل بحركة قصيرة، وبعدها الشاشة بتدوب في المحتوى.
+   بتتنادى مع أول رسم، وفيها سقف زمني في index.html لو حاجة اتعلّقت. */
+function dismissBoot() {
+  if (bootHidden) return;
+  bootHidden = true;
+  const el = document.getElementById('boot');
+  if (!el) return;
+  if (reducedMotion()) {
+    el.classList.add('boot-done', 'boot-gone');
+    return;
+  }
+  const wait = Math.max(0, 420 - (Date.now() - BOOT_AT));
+  setTimeout(() => {
+    el.classList.add('boot-done');
+    setTimeout(() => el.classList.add('boot-gone'), 300);
+  }, wait);
 }
 
 /* -------------------------------------------------------------------- home */
@@ -485,7 +542,7 @@ async function renderHome() {
 /* ------------------------------------------------------------------- sheet */
 
 async function renderSheet() {
-  loading();
+  loading('sheet');
   const qs = new URLSearchParams();
   if (S.sheet.date) qs.set('date', S.sheet.date);
   if (S.me.role !== 'student' && S.sheet.studentId) qs.set('student_id', String(S.sheet.studentId));
@@ -669,7 +726,7 @@ async function saveSheet(btn) {
 /* ---------------------------------------------------------------- messages */
 
 async function renderMessages() {
-  loading();
+  loading('list');
   const d = await api('/api/messages');
   const unread = d.inbox.filter((m) => !m.read_at);
 
@@ -758,7 +815,7 @@ const SORT_LABELS = {
 };
 
 async function renderReport() {
-  loading();
+  loading('list');
   const qs = new URLSearchParams({ week_offset: String(S.week.offset), group: S.week.group, grade: S.week.grade, system: S.week.system || 'all' });
   const d = await api('/api/weekly?' + qs.toString());
   S.week.data = d;
@@ -986,7 +1043,7 @@ function fillReportCards(rows) {
 /* ------------------------------------------------------------------- group */
 
 async function renderGroup() {
-  loading();
+  loading('list');
   const d = await api('/api/group');
   S.group.data = d;
   const showGroupCol = d.groups.length > 1;
@@ -1145,7 +1202,7 @@ function subjRow(s) {
 }
 
 async function renderSubjects() {
-  loading();
+  loading('list');
   const q = new URLSearchParams({ system: S.subj.system, grade: S.subj.grade });
   if (S.subj.section) q.set('section', S.subj.section);
   const d = await api('/api/admin/subjects?' + q.toString());
@@ -1187,7 +1244,7 @@ async function renderSubjects() {
 }
 
 async function renderCodes() {
-  loading();
+  loading('list');
   const d = await api('/api/codes');
   S.codes.data = d;
   const isAdmin = S.me.role === 'admin';
@@ -1587,7 +1644,7 @@ async function testPush() {
 }
 
 async function renderSettings() {
-  loading();
+  loading('list');
   const s = await api('/api/settings');
   const isDark = document.documentElement.dataset.theme === 'dark';
   const body = `
@@ -1666,8 +1723,16 @@ function bootView() {
   return null;
 }
 
+function kindFor(view) {
+  if (view === 'sheet') return 'sheet';
+  if (view === 'home') return 'home';
+  return 'list';
+}
+
 async function go(view) {
   S.view = view;
+  // الهيكل بيظهر لحظة اللمس، مش بعد ما الطلب يبدأ
+  if (S.me) loading(kindFor(view));
   try {
     if (view === 'home') await renderHome();
     else if (view === 'sheet') await renderSheet();
@@ -2114,7 +2179,7 @@ function deltaText(v, unit) {
 }
 
 async function renderStudentReport() {
-  loading();
+  loading('list');
   const d = await api('/api/students/' + S.sr.id + '/weekly?week_offset=' + S.sr.offset);
   S.sr.data = d;
   const t = d.totals;
