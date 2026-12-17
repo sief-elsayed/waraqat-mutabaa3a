@@ -111,6 +111,7 @@ async function api(path, opts) {
   if (!res.ok) {
     const err = new Error((data && data.error) || 'حصل خطأ، جرب تاني.');
     err.status = res.status;
+    err.data = data;
     if (res.status === 401 && path !== '/api/login') {
       S.me = null;
       renderLogin();
@@ -330,6 +331,17 @@ function dismissBoot() {
 
 /* حديث/ذكر اليوم — من ملف التطبيق نفسه (public/daily-lines.js)، فبيشتغل من غير نت.
    بيتغيّر لوحده كل يوم بالتاريخ، وزرار التحديث بيقلّب على اللي بعده. */
+function fmtTap(iso) {
+  try {
+    return new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
+      timeZone: (S.config && S.config.timezone) || 'Africa/Cairo',
+      day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+    }).format(new Date(iso));
+  } catch (_) {
+    return '';
+  }
+}
+
 function dailyToday() {
   if (S.today) return S.today;
   const tz = (S.config && S.config.timezone) || 'Africa/Cairo';
@@ -541,18 +553,192 @@ async function renderHome() {
 
 /* ------------------------------------------------------------------- sheet */
 
+/* ------------------------------------------------------- تسجيل أوفلاين */
+
+/* الطابور: الورقة بتتكتب على الجهاز الأول (localStorage) وبعدين بتتبعت.
+   لو التطبيق اتقفل أو البطارية خلصت بعد «حفظ»، الورقة لسه موجودة. */
+const QUEUE_KEY = 'sheet_queue';
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function queueRead() {
+  try {
+    const v = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function queueWrite(list) {
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(list));
+  } catch (_) {}
+}
+
+function queueFor(studentId, date) {
+  return queueRead().find((e) => String(e.studentId) === String(studentId) && e.date === date) || null;
+}
+
+function queueUpsert(entry) {
+  const list = queueRead();
+  const i = list.findIndex((e) => String(e.studentId) === String(entry.studentId) && e.date === entry.date);
+  if (i >= 0) list[i] = entry;
+  else list.push(entry);
+  queueWrite(list);
+}
+
+function queuePatch(id, patch) {
+  const list = queueRead();
+  const i = list.findIndex((e) => e.id === id);
+  if (i < 0) return;
+  list[i] = { ...list[i], ...patch };
+  queueWrite(list);
+}
+
+function queueRemove(id) {
+  queueWrite(queueRead().filter((e) => e.id !== id));
+}
+
+function queuePending() {
+  return queueRead().filter((e) => e.state === 'pending');
+}
+
+/* آخر نسخة من الورقة على الجهاز — عشان تفتح من غير نت */
+function cacheSheet(d) {
+  try {
+    localStorage.setItem('sheet:' + d.student.id + ':' + d.date, JSON.stringify({ ...d, offline: false }));
+  } catch (_) {}
+}
+
+function readCachedSheet(studentId, date) {
+  try {
+    return JSON.parse(localStorage.getItem('sheet:' + studentId + ':' + date) || 'null');
+  } catch (_) {
+    return null;
+  }
+}
+
+function cacheMe(me) {
+  try {
+    localStorage.setItem('me', JSON.stringify(me));
+  } catch (_) {}
+}
+
+function readCachedMe() {
+  try {
+    return JSON.parse(localStorage.getItem('me') || 'null');
+  } catch (_) {
+    return null;
+  }
+}
+
+function offlineSheetPayload() {
+  const today = S.today || dailyToday();
+  const date = S.sheet.date || today;
+  const studentId = S.sheet.studentId || (S.me && S.me.id);
+  const cached = readCachedSheet(studentId, date);
+  if (cached) return { ...cached, date, today, offline: true };
+  return {
+    date,
+    date_label: date,
+    today,
+    student: { id: studentId, name: (S.me && S.me.name) || '' },
+    editable: true,
+    lock_reason: null,
+    sheet: null,
+    students: [],
+    offline: true,
+  };
+}
+
+let syncing = false;
+
+/* مزامنة الطابور: بتشتغل مع البوت، مع رجوع النت، وكل ٢٠ ثانية لو فيه حاجة مستنية */
+async function syncQueue() {
+  if (syncing) return;
+  const list = queuePending();
+  if (!list.length) return;
+  syncing = true;
+  let changed = false;
+  try {
+    for (const e of list) {
+      try {
+        await api('/api/sheet', {
+          body: {
+            date: e.date,
+            student_id: e.studentId || undefined,
+            items: e.items,
+            study_hours: e.study,
+            sleep_hours: e.sleep,
+            tapped_at: e.tappedAt,
+            base_rev: e.baseRev,
+            client_id: e.id,
+            force: !!e.force,
+          },
+        });
+        queueRemove(e.id);
+        changed = true;
+      } catch (err) {
+        if (err.status === 409) {
+          // تعارض: بنسيب النسختين ونعرض القرار للمستخدم
+          queuePatch(e.id, { state: 'conflict', serverSheet: err.data && err.data.current, serverRev: err.data && err.data.rev });
+          changed = true;
+          break;
+        }
+        if (err.status === 403 || err.status === 400) {
+          // مرفوض من السيرفر (قاعدة اليومين أو تاريخ قديم) — بنسيبه مع السبب
+          queuePatch(e.id, { state: 'rejected', error: err.message });
+          changed = true;
+          continue;
+        }
+        // شبكة: بنوقف ونكمل في المرة الجاية
+        break;
+      }
+    }
+  } finally {
+    syncing = false;
+  }
+  if (changed && S.view === 'sheet') await renderSheet();
+  return changed;
+}
+
 async function renderSheet() {
   loading('sheet');
   const qs = new URLSearchParams();
   if (S.sheet.date) qs.set('date', S.sheet.date);
   if (S.me.role !== 'student' && S.sheet.studentId) qs.set('student_id', String(S.sheet.studentId));
-  const d = await api('/api/sheet?' + qs.toString());
+  let d;
+  let offline = false;
+  try {
+    d = await api('/api/sheet?' + qs.toString());
+    cacheSheet(d);
+  } catch (e) {
+    if (e.status) throw e; // خطأ حقيقي من السيرفر — يظهر زي ما هو
+    d = offlineSheetPayload();
+    offline = true;
+  }
   S.today = d.today;
   S.sheet.date = d.date;
   S.sheet.studentId = S.me.role === 'student' ? null : d.student.id;
 
-  const sheet = d.sheet || { items: [], study_hours: '', sleep_hours: '' };
+  // لو فيه تعديل مستني على الجهاز، هو الأحدث — بنعرضه فوق نسخة السيرفر
+  const queued = queueFor(d.student.id, d.date);
+  const pending = queued && queued.state === 'pending' ? queued : null;
+  const conflicted = queued && queued.state === 'conflict' ? queued : null;
+  const rejected = queued && queued.state === 'rejected' ? queued : null;
+
+  const baseSheet = d.sheet || { items: [], study_hours: '', sleep_hours: '' };
+  // أحدث نية للطالب هي اللي بتتعرض (مستنية، متعارضة، أو مرفوضة) —
+  // عشان اللي يشوفه في الفورم هو نفسه اللي بيتقرر عليه
+  const overlay = queued || null;
+  const sheet = overlay
+    ? { ...baseSheet, items: overlay.items, manual_hours: overlay.study, study_hours: overlay.study, sleep_hours: overlay.sleep }
+    : baseSheet;
   S.sheet.id = d.sheet && d.sheet.id ? d.sheet.id : null;
+  S.sheet.rev = d.sheet ? Number(d.sheet.rev || 0) : null;
   S.sheet.studentName = d.student.name;
   S.sheet.dateLabel = d.date_label;
   const checked = new Set(sheet.items || []);
@@ -568,6 +754,41 @@ async function renderSheet() {
         <div class="b-body">${esc(lockReason)}<br><span class="hint">التسجيل متاح في يوم الورقة نفسه أو اليوم اللي بعده، عشان يبان مين سجّل ومين لأ.</span></div>
       </div>`
     : '';
+
+  if (offline) {
+    body += `<div class="banner warn">
+      <div class="b-head"><span class="bar"></span>مفيش نت — شغال من النسخة اللي على جهازك</div>
+      <div class="b-body">أي تعديل بيتحفظ على جهازك الأول، وبيتبعت لوحده أول ما النت يرجع.</div>
+    </div>`;
+  }
+  if (pending) {
+    body += `<div class="banner ok-banner">
+      <div class="b-head"><span class="bar"></span>محفوظة على جهازك — لسه ما اتبعتتش</div>
+      <div class="b-body">اتسجلت ${esc(fmtTap(pending.tappedAt))}، وهتتبعت لوحدها أول ما النت يرجع.</div>
+    </div>`;
+  }
+  if (rejected) {
+    body += `<div class="banner warn">
+      <div class="b-head"><span class="bar"></span>تعديل على الجهاز ما اتبعتش</div>
+      <div class="b-body">${esc(rejected.error || 'السيرفر رفض التعديل.')}<br><span class="hint">التعديل لسه محفوظ على جهازك لحد ما تحدده.</span></div>
+      <div class="btn-row end"><button class="btn small outline" data-act="conflict-theirs" data-id="${esc(rejected.id)}">امسحه من الجهاز</button></div>
+    </div>`;
+  }
+  if (conflicted) {
+    const minePts = previewPoints(conflicted.items, conflicted.study, conflicted.sleep);
+    const theirs = conflicted.serverSheet || {};
+    body += `<div class="banner warn">
+      <div class="b-head"><span class="bar"></span>الورقة اتعدلت من حد تاني</div>
+      <div class="b-body">
+        تعديلك اللي على الجهاز لسه محفوظ (${num(minePts)} نقطة)، ونسخة السيرفر اتغيرت بعد ما فتحت الورقة (${num(theirs.points || 0)} نقطة).
+        اختار تحتفظ بإيه — مفيش حاجة بتتكتب لوحدها.
+      </div>
+      <div class="btn-row end">
+        <button class="btn small outline" data-act="conflict-theirs" data-id="${esc(conflicted.id)}">سيب تعديلهم</button>
+        <button class="btn small" data-act="conflict-mine" data-id="${esc(conflicted.id)}">سيب تعديلي أنا</button>
+      </div>
+    </div>`;
+  }
 
   body += `
     <div class="card">
@@ -621,7 +842,7 @@ async function renderSheet() {
     ${locked
       ? `<div class="save-bar locked"><div class="pts">${esc(lockReason)}</div></div>`
       : `<div class="save-bar">
-      <div class="pts">النقاط المتوقعة: <b id="preview-pts">0</b></div>
+      <div class="pts">النقاط المتوقعة: <b id="preview-pts">0</b>${offline ? ' · هتتحفظ على الجهاز' : ''}</div>
       <button class="btn" data-act="save-sheet">حفظ</button>
     </div>`}`;
 
@@ -698,26 +919,45 @@ async function deleteSheet(btn) {
 
 async function saveSheet(btn) {
   const v = sheetFormValues();
+  const date = S.sheet.date || S.today;
+  const studentId = S.sheet.studentId || S.me.id;
+
+  // ١) على الجهاز الأول — قبل أي شبكة. لو التطبيق اتقفل بعد كده، الورقة موجودة.
+  const entry = {
+    id: uid(),
+    studentId,
+    date,
+    items: v.items,
+    study: v.study,
+    sleep: v.sleep,
+    tappedAt: new Date().toISOString(),
+    baseRev: S.sheet.rev == null ? null : S.sheet.rev,
+    state: 'pending',
+  };
+  queueUpsert(entry);
+
   btn.disabled = true;
   try {
-    const r = await api('/api/sheet', {
-      body: {
-        date: S.sheet.date || S.today,
-        student_id: S.sheet.studentId || undefined,
-        items: v.items,
-        study_hours: v.study,
-        sleep_hours: v.sleep,
-      },
-    });
-    toast(`تم الحفظ ✓ ${num(r.sheet.points)} نقطة`);
-    if (r.sheet && r.sheet.id) S.sheet.id = r.sheet.id;
-    if (S.sheet.date === S.today && S.me.role === 'student') {
-      setTimeout(() => go('home'), 700);
-    } else if (S.me.role !== 'student') {
+    // ٢) بعدين بنحاول نبعتها (وإحنا أونلاين أصلًا في أغلب الأحوال)
+    await syncQueue();
+    const left = queueFor(studentId, date);
+    if (!left) {
+      toast('تم الحفظ ✓');
+      if (S.sheet.date === S.today && S.me.role === 'student') {
+        setTimeout(() => go('home'), 700);
+      } else if (S.me.role !== 'student') {
+        await renderSheet();
+      }
+    } else if (left.state === 'conflict') {
+      toast('الورقة اتعدلت من حد تاني — راجع الاختيار', true);
+      await renderSheet();
+    } else if (left.state === 'rejected') {
+      toast(left.error || 'التعديل ما اتبعتش', true);
+      await renderSheet();
+    } else {
+      toast('اتحفظت على جهازك، وهتتبعت أول ما النت يرجع.');
       await renderSheet();
     }
-  } catch (e) {
-    toast(e.message, true);
   } finally {
     btn.disabled = false;
   }
@@ -1749,6 +1989,17 @@ async function go(view) {
     else if (view === 'settings') await renderSettings();
   } catch (e) {
     if (e.status === 401) return;
+    if (!e.status) {
+      shell(`<div class="banner warn">
+        <div class="b-head"><span class="bar"></span>مفيش نت</div>
+        <div class="b-body">الشاشة دي محتاجة نت. ورقة المتابعة بتفتح وبتتسجل من غير نت.</div>
+        <div class="btn-row end">
+          <button class="btn small" data-act="go" data-view="sheet">افتح الورقة</button>
+          <button class="btn small outline" data-act="retry-view">جرب تاني</button>
+        </div>
+      </div>`);
+      return;
+    }
     shell(`<div class="card"><div class="empty">${esc(e.message)}</div></div>`);
   }
 }
@@ -1902,6 +2153,16 @@ async function onClick(e) {
       S.group.editing = null;
       toast('اتحفظ ✓');
       return renderGroup();
+    }
+    if (act === 'retry-view') return go(S.view);
+    if (act === 'conflict-mine') {
+      queuePatch(el.dataset.id, { state: 'pending', force: true, baseRev: null });
+      await syncQueue();
+      return renderSheet();
+    }
+    if (act === 'conflict-theirs') {
+      queueRemove(el.dataset.id);
+      return renderSheet();
     }
     if (act === 'push-on') return enablePush();
     if (act === 'push-off') return disablePush();
@@ -2260,9 +2521,17 @@ async function boot() {
   document.addEventListener('click', onClick);
   document.addEventListener('change', onChange);
   document.addEventListener('input', onInput);
+  // أول ما النت يرجع، الطابور بيتبعت لوحده
+  window.addEventListener('online', () => {
+    syncQueue().catch(() => {});
+  });
+  setInterval(() => {
+    if (queuePending().length) syncQueue().catch(() => {});
+  }, 20000);
   try {
     const me = await api('/api/me');
     if (!me.user) return renderLogin();
+    cacheMe(me);
     S.me = me.user;
     S.config = me.config;
     S.today = me.config.today;
@@ -2276,7 +2545,19 @@ async function boot() {
     if (stored) document.documentElement.dataset.theme = stored;
     if (me.settings && me.settings.theme) document.documentElement.dataset.theme = me.settings.theme;
     await go(bootView() || 'home');
+    syncQueue().catch(() => {});
   } catch (e) {
+    // من غير نت: بدل كارت «مفيش نت» اللي ما بيعملش حاجة، بنفتح الورقة من
+    // النسخة اللي على الجهاز لو عارفين مين المستخدم
+    const cached = readCachedMe();
+    if (!navigator.onLine && cached && cached.user) {
+      S.me = cached.user;
+      S.config = cached.config || S.config;
+      S.today = (cached.config && cached.config.today) || dailyToday();
+      if (cached.settings && cached.settings.theme) document.documentElement.dataset.theme = cached.settings.theme;
+      await go('sheet');
+      return;
+    }
     if (!navigator.onLine) return renderOffline();
     renderLogin();
   }

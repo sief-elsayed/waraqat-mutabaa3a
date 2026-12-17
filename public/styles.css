@@ -715,3 +715,9 @@ table.rep tfoot td { font-weight: 900; color: var(--green); background: var(--ti
   .btn, .tab, .pill, .icon-btn, .dc-refresh, .chk { transition: none !important; }
   .btn:active, .tab:active, .pill:active, .icon-btn:active, .dc-refresh:active { transform: none !important; }
 }
+
+/* شارة «محفوظة على جهازك» */
+.banner.ok-banner { background: var(--ok-soft); border-color: var(--ok); }
+.banner.ok-banner .b-head { color: var(--ok); }
+.banner.ok-banner .b-head .bar { background: var(--ok); }
+[data-theme="dark"] .banner.ok-banner { background: #17251c; border-color: #2c6a45; }
