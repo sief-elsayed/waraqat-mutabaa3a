@@ -5,7 +5,7 @@ const express = require('express');
 const { db } = require('./db');
 const D = require('./domain');
 const DAILY = require('./daily');
-const { dayPrayers } = require('./prayer');
+const { dayPrayers, METHODS } = require('./prayer');
 const notify = require('./notify');
 
 const router = express.Router();
@@ -379,6 +379,7 @@ router.get('/home', requireAuth, async (req, res) => {
       day: await buildDay(user, today),
     };
   } else {
+    payload.prayer = prayerSchedule(today, await settingsOf(user.id));
     const students = await visibleStudents(user, 'all');
     const start = D.weekStartOf(today);
     const rows = await Promise.all(students.map(async (s) => {
@@ -1392,7 +1393,22 @@ router.patch('/users/:id', requireAuth, async (req, res) => {
 
 /* -------------------------------------------------------------- يوم الطالب */
 
-const DEFAULT_LOCATION = { lat: 30.0444, lng: 31.2357, city: 'القاهرة' };
+// Display fallback only. Push delivery keeps its separate location in notify.js.
+// GeoNames city centre: https://www.geonames.org/349076/shubra-al-khaymah.html
+const DISPLAY_DEFAULT_LOCATION = { lat: 30.12511, lng: 31.25053, city: 'شبرا الخيمة' };
+
+function prayerSchedule(date, settings, now = new Date(), isToday = date === D.todayStr()) {
+  const custom = settings.lat != null && settings.lng != null;
+  const location = custom
+    ? { lat: settings.lat, lng: settings.lng, city: settings.city || 'موقعك' }
+    : DISPLAY_DEFAULT_LOCATION;
+  const prayer = dayPrayers(date, location.lat, location.lng, D.TZ, now, custom ? METHODS.mwl : METHODS.egyptian);
+  prayer.location = { ...location, custom };
+  if (!custom) prayer.calculation = 'حساب محلي بالطريقة المصرية';
+  prayer.is_today = isToday;
+  if (!isToday) prayer.next = null;
+  return prayer;
+}
 
 async function settingsOf(userId) {
   const row = await db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId);
@@ -1488,18 +1504,12 @@ async function addSubjectMinutes(studentId, day, subjectId, minutes) {
 async function buildDay(student, date, now = new Date()) {
   const today = D.todayStr();
   const settings = await settingsOf(student.id);
-  const lat = settings.lat || DEFAULT_LOCATION.lat;
-  const lng = settings.lng || DEFAULT_LOCATION.lng;
-
-  const prayer = dayPrayers(date, lat, lng, D.TZ, now);
+  const prayer = prayerSchedule(date, settings, now, date === today);
   const logs = await db.prepare('SELECT prayer, place FROM prayer_logs WHERE student_id = ? AND day = ?').all(student.id, date);
   const logMap = new Map(logs.map((l) => [l.prayer, l.place]));
   prayer.times = prayer.times.map((t) => ({ ...t, place: logMap.get(t.key) || null }));
-  prayer.is_today = date === today;
-  prayer.location = { city: settings.city || DEFAULT_LOCATION.city, lat, lng, custom: !!(settings.lat && settings.lng) };
   prayer.logged_count = logs.length;
   prayer.mosque_count = logs.filter((l) => l.place === 'mosque').length;
-  if (!prayer.is_today) prayer.next = null;
 
   const counts = await db.prepare('SELECT adhkar, count FROM adhkar_logs WHERE student_id = ? AND day = ?').all(student.id, date);
   const countMap = new Map(counts.map((c) => [c.adhkar, c.count]));
@@ -1869,7 +1879,7 @@ router.get('/settings', requireAuth, async (req, res) => {
     lng: s.lng,
     city: s.city,
     theme: s.theme || 'light',
-    default_location: DEFAULT_LOCATION,
+    default_location: DISPLAY_DEFAULT_LOCATION,
     subjects: SUBJECTS_ENABLED ? await subjectsFor(ctxOf(req.user)) : [],
   });
 });
