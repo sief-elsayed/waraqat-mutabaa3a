@@ -2,7 +2,7 @@
 
 /**
  * حساب مواقيت الصلاة محليًا (بدون أي API خارجي).
- * الطريقة: نفس معادلات PrayTimes — MWL (الفجر 18°، العشاء 17°)، العصر شافعي (factor=1).
+ * معادلات PrayTimes. الافتراضي MWL، والعصر شافعي (factor=1) في الطريقتين.
  * بيرجّع أوقات UTC (ISO) ويسيب التحويل للتوقيت المحلي للواجهة/Intl.
  */
 
@@ -57,8 +57,11 @@ const PRAYERS = [
 // الأوقات اللي بتتسجل كصلاة (الشروق مش صلاة)
 const LOGGABLE = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'];
 
-const FAJR_ANGLE = 18;
-const ISHA_ANGLE = 17;
+const METHODS = Object.freeze({
+  mwl: Object.freeze({ fajr: 18, isha: 17 }),
+  // Egyptian General Authority of Survey parameters: https://praytimes.org/docs/methods
+  egyptian: Object.freeze({ fajr: 19.5, isha: 17.5, roundToMinute: true }),
+});
 const ASR_FACTOR = 1; // شافعي
 const RISE_SET_ANGLE = 0.833;
 
@@ -66,7 +69,7 @@ const RISE_SET_ANGLE = 0.833;
  * @param {string} day YYYY-MM-DD
  * @returns {Object<string, Date>} أوقات UTC
  */
-function prayerTimesUtc(day, lat, lng) {
+function prayerTimesUtc(day, lat, lng, method = METHODS.mwl) {
   const [y, m, d] = String(day).slice(0, 10).split('-').map(Number);
   const jd = julian(y, m, d) - lng / (15 * 24);
 
@@ -96,18 +99,20 @@ function prayerTimesUtc(day, lat, lng) {
   };
 
   const localHours = {
-    fajr: sunAngleTime(FAJR_ANGLE, 5, true),
+    fajr: sunAngleTime(method.fajr, 5, true),
     sunrise: sunAngleTime(RISE_SET_ANGLE, 6, true),
     dhuhr: noonAt(12),
     asr: asrTime(13),
     maghrib: sunAngleTime(RISE_SET_ANGLE, 18, false),
-    isha: sunAngleTime(ISHA_ANGLE, 18, false),
+    isha: sunAngleTime(method.isha, 18, false),
   };
 
   const base = Date.UTC(y, m - 1, d);
   const out = {};
   for (const [k, h] of Object.entries(localHours)) {
-    out[k] = new Date(base + (h - lng / 15) * 3600 * 1000);
+    const ms = base + (h - lng / 15) * 3600 * 1000;
+    // تقريب الطريقة المصرية للدقيقة، بحيث الوقت الظاهر والعد التنازلي يطابقوا بعض.
+    out[k] = new Date(method.roundToMinute ? Math.round(ms / 60000) * 60000 : ms);
   }
   return out;
 }
@@ -124,8 +129,8 @@ function fmt(ts, timeZone) {
 /**
  * يرجّع جدول اليوم + الصلاة الجاية + العد التنازلي.
  */
-function dayPrayers(day, lat, lng, timeZone, now = new Date()) {
-  const times = prayerTimesUtc(day, lat, lng);
+function dayPrayers(day, lat, lng, timeZone, now = new Date(), method = METHODS.mwl) {
+  const times = prayerTimesUtc(day, lat, lng, method);
   const list = PRAYERS.map((p) => ({
     key: p.key,
     label: p.label,
@@ -145,7 +150,7 @@ function dayPrayers(day, lat, lng, timeZone, now = new Date()) {
   }
   if (!next) {
     const tomorrow = new Date(Date.parse(day + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
-    const t2 = prayerTimesUtc(tomorrow, lat, lng);
+    const t2 = prayerTimesUtc(tomorrow, lat, lng, method);
     next = { key: 'fajr', label: 'الفجر', ts: t2.fajr.toISOString(), time: fmt(t2.fajr, timeZone), loggable: true, tomorrow: true };
   }
   const currentKey = (() => {
@@ -165,4 +170,4 @@ function dayPrayers(day, lat, lng, timeZone, now = new Date()) {
   };
 }
 
-module.exports = { prayerTimesUtc, dayPrayers, PRAYERS, LOGGABLE };
+module.exports = { prayerTimesUtc, dayPrayers, PRAYERS, LOGGABLE, METHODS };
