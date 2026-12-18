@@ -358,6 +358,7 @@ table.rep tfoot td { font-weight: 900; color: var(--green); background: var(--ti
   border-radius: 13px; border: 1.5px solid var(--line); background: var(--card); cursor: pointer;
   font-family: inherit; color: var(--ink);
 }
+.prayer-strip.read-only .prayer { cursor: default; }
 .prayer .p-label { font-size: 11.5px; font-weight: 700; }
 .prayer .p-time { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .prayer .p-mark { height: 14px; display: grid; place-items: center; color: var(--gold); }

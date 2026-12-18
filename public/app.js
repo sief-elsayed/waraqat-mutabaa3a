@@ -542,6 +542,7 @@ async function renderHome() {
       </div>`;
   } else {
     const t = d.team;
+    if (d.prayer) main += prayerCard({ prayer: d.prayer }, false);
     stats = `
       <div class="stats">
         <div class="stat"><div class="num">${num(t.total_students)}</div><div class="cap">عدد الطلاب</div></div>
@@ -1682,24 +1683,24 @@ function countdownText(ms) {
   return 'أقل من دقيقة';
 }
 
-function prayerCard(day) {
+function prayerCard(day, canLog = true) {
   const p = day.prayer;
-  const strip = p.times
-    .filter((t) => t.loggable)
-    .map(
-      (t) => `<button class="prayer ${p.current === t.key ? 'now' : ''} ${t.place ? 'done' : ''}" data-act="prayer-cycle" data-key="${t.key}">
-        <span class="p-label">${esc(t.label)}</span>
-        <span class="p-time">${esc(t.time)}</span>
-        <span class="p-mark">${t.place === 'mosque' ? ICON_MOSQUE : t.place === 'home' ? ICON_HOME : ''}</span>
-      </button>`
-    )
-    .join('');
+  const strip = p.times.filter((t) => t.loggable).map((t) => {
+    const tag = canLog ? 'button' : 'div';
+    const classes = `prayer ${p.current === t.key ? 'now' : ''} ${canLog && t.place ? 'done' : ''}`;
+    return `<${tag} class="${classes}"${canLog ? ` data-act="prayer-cycle" data-key="${t.key}"` : ''}>
+      <span class="p-label">${esc(t.label)}</span>
+      <span class="p-time">${esc(t.time)}</span>
+      ${canLog ? `<span class="p-mark">${t.place === 'mosque' ? ICON_MOSQUE : t.place === 'home' ? ICON_HOME : ''}</span>` : ''}
+    </${tag}>`;
+  }).join('');
   const next = p.next;
   return `<div class="card">
     ${secTitle('مواقيت الصلاة', p.location.city)}
-    <div class="prayer-strip">${strip}</div>
+    ${p.calculation ? `<div class="hint">${esc(p.calculation)}</div>` : ''}
+    <div class="prayer-strip${canLog ? '' : ' read-only'}">${strip}</div>
     ${next && p.is_today ? `<div class="next-line">باقي على <b>${esc(next.label)}</b> <span id="next-countdown" data-ts="${next.ts}">${countdownText(next.in_ms)}</span></div>` : ''}
-    <div class="hint">دوس على الصلاة عشان تسجلها: مرة = في المسجد، تاني = في البيت، تالت = مسح.</div>
+    ${canLog ? '<div class="hint">دوس على الصلاة عشان تسجلها: مرة = في المسجد، تاني = في البيت، تالت = مسح.</div>' : ''}
   </div>`;
 }
 
@@ -1941,9 +1942,9 @@ async function renderSettings() {
     </div>
 
     <div class="card">
-      ${secTitle('موقعك لمواقيت الصلاة', s.city || s.default_location.city)}
+      ${secTitle('موقعك لمواقيت الصلاة', s.lat != null && s.lng != null ? (s.city || 'موقعك') : s.default_location.city)}
       <div class="field"><label>المدينة (للاسم بس)</label>
-        <input class="input" id="loc-city" value="${esc(s.city || '')}" placeholder="مثال: القاهرة">
+        <input class="input" id="loc-city" value="${esc(s.city || '')}" placeholder="مثال: شبرا الخيمة">
       </div>
       <div class="form-grid">
         <div class="field"><label>خط العرض</label><input class="input" id="loc-lat" value="${s.lat != null ? s.lat : ''}" placeholder="${s.default_location.lat}" inputmode="decimal"></div>
@@ -1953,7 +1954,7 @@ async function renderSettings() {
         <button class="btn small outline" data-act="locate">استخدم موقعي الحالي</button>
         <button class="btn small" data-act="save-location">حفظ</button>
       </div>
-      <div class="hint">لو مكتبتش إحداثيات، المواقيت بتتحسب على ${esc(s.default_location.city)}.</div>
+      <div class="hint">لو مفيش إحداثيات محفوظة، المواقيت المعروضة بتتحسب على ${esc(s.default_location.city)}. ده مش بيغيّر توقيت التنبيهات.</div>
     </div>
 
     ${await pushCard()}
