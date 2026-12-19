@@ -167,6 +167,28 @@ function isoUtc(sqliteTs) {
   return sqliteTs.replace(' ', 'T') + 'Z';
 }
 
+function parsePrayerMarks(raw) {
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+// علامات الصلاة للعرض: المخزنة، والورقة القديمة اللي ملهاش علامات بندها المعلّم = «في المسجد»
+function salahMarksOf(row, items) {
+  const stored = parsePrayerMarks(row && row.prayer_marks);
+  const out = {};
+  for (const key of D.SALAH_KEYS) {
+    const v = stored[key];
+    if (D.PRAYER_MARK_VALUES.includes(v)) out[key] = v;
+    else if (items.includes(key)) out[key] = 'mosque';
+  }
+  return out;
+}
+
 function sheetRow(row) {
   if (!row) return null;
   let items = [];
@@ -179,6 +201,8 @@ function sheetRow(row) {
     id: row.id,
     day: row.day,
     items,
+    // م / ب / X لكل صلاة — النقاط لسه على «في المسجد» بس
+    prayer_marks: salahMarksOf(row, items),
     study_hours: row.study_hours,
     manual_hours: row.manual_hours != null ? row.manual_hours : row.study_hours,
     timer_minutes: row.timer_minutes || 0,
@@ -556,11 +580,35 @@ router.post('/sheet', requireAuth, async (req, res) => {
   if (tapDay < date || tapDay > D.addDays(date, 1)) return fail(res, 403, 'مش هينفع تعدل ورقة أقدم من يوم.');
 
   const items = Array.isArray(body.items) ? body.items.filter((k) => D.ITEM_KEYS.has(k)) : [];
+
+  // علامات الصلاة (م / ب / X): البند المعلّم في قسم الصلاة لازم يطابق العلامة.
+  // «م» هي اللي بتتحسب بنقاط البند، و«ب» و«X» بيتسجلوا من غير نقاط.
+  const rawMarks = body.marks && typeof body.marks === 'object' && !Array.isArray(body.marks) ? body.marks : null;
+  const marks = {};
+  if (rawMarks) {
+    for (const key of D.SALAH_KEYS) {
+      const v = rawMarks[key];
+      if (v == null || v === '') continue;
+      if (!D.PRAYER_MARK_VALUES.includes(String(v))) return fail(res, 400, 'علامة صلاة غير معروفة.');
+      marks[key] = String(v);
+    }
+  }
+  const salahSet = new Set(D.SALAH_KEYS);
+  for (const key of D.SALAH_KEYS) {
+    // عميل قديم (مفيش marks): البند المعلّم معناه «في المسجد»
+    if (!marks[key] && items.includes(key)) marks[key] = 'mosque';
+  }
+  const finalItems = [
+    ...items.filter((k) => !salahSet.has(k)),
+    ...D.SALAH_KEYS.filter((k) => marks[k] === 'mosque'),
+  ];
+  const marksJson = JSON.stringify(marks);
+
   const manual = Math.max(0, Math.min(24, Number(body.study_hours) || 0));
   const sleep = Math.max(0, Math.min(24, Number(body.sleep_hours) || 0));
   const timerMinutes = (await db.prepare('SELECT COALESCE(SUM(minutes),0) AS m FROM study_sessions WHERE student_id = ? AND day = ?').get(student.id, date)).m;
   const study = Math.round((manual + timerMinutes / 60) * 10) / 10;
-  const calc = D.computeSheet(items, study, sleep);
+  const calc = D.computeSheet(finalItems, study, sleep);
 
   // التعارض: الورقة اتغيرت بعد ما العميل فتحها؟ بنرجّع نسخة السيرفر ونسيب القرار للمستخدم.
   const current = await db.prepare('SELECT * FROM sheets WHERE student_id = ? AND day = ?').get(student.id, date);
@@ -598,15 +646,16 @@ router.post('/sheet', requireAuth, async (req, res) => {
   const tappedIso = new Date(tapMs).toISOString().slice(0, 19).replace('T', ' ');
 
   await db.prepare(
-    `INSERT INTO sheets (student_id, day, items, study_hours, manual_hours, timer_minutes, sleep_hours, points, completion, updated_at, rev, tapped_at, synced_late, client_id)
-     VALUES (?,?,?,?,?,?,?,?,?,datetime('now'),?,?,?,?)
+    `INSERT INTO sheets (student_id, day, items, prayer_marks, study_hours, manual_hours, timer_minutes, sleep_hours, points, completion, updated_at, rev, tapped_at, synced_late, client_id)
+     VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'),?,?,?,?)
      ON CONFLICT (student_id, day) DO UPDATE SET
-       items = excluded.items, study_hours = excluded.study_hours, manual_hours = excluded.manual_hours,
+       items = excluded.items, prayer_marks = excluded.prayer_marks,
+       study_hours = excluded.study_hours, manual_hours = excluded.manual_hours,
        timer_minutes = excluded.timer_minutes, sleep_hours = excluded.sleep_hours,
        points = excluded.points, completion = excluded.completion, updated_at = datetime('now'),
        rev = excluded.rev, tapped_at = excluded.tapped_at, synced_late = excluded.synced_late,
        client_id = excluded.client_id`
-  ).run(student.id, date, JSON.stringify(items), study, manual, timerMinutes, sleep, calc.points, calc.completion, rev, tappedIso, late ? 1 : 0, clientId);
+  ).run(student.id, date, JSON.stringify(finalItems), marksJson, study, manual, timerMinutes, sleep, calc.points, calc.completion, rev, tappedIso, late ? 1 : 0, clientId);
 
   res.json({
     ok: true,

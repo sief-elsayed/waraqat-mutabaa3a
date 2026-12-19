@@ -8,7 +8,8 @@ const TARGET_STUDY = 6; // المطلوب 6 ساعات مذاكرة على ال�
 const SECTIONS = [
   {
     key: 'salah',
-    title: 'الصلاة في المسجد',
+    // العنوان «الصلاة» لأن الصف بقى فيه م / ب / X، والنقاط للصلاة في المسجد بس
+    title: 'الصلاة',
     weight: 10,
     items: [
       { key: 'salah_fajr', label: 'الفجر' },
@@ -162,6 +163,13 @@ const ADHKAR = [
 
 const PRAYER_PLACES = { mosque: 'في المسجد', home: 'في البيت' };
 
+// علامات الصلاة في ورقة المتابعة: م = في المسجد، ب = في البيت، X = خرجت عن وقتها.
+// «م» هي الوحيدة اللي بتاخد نقاط البند (10) زي ما هي — الباقي بيتسجل من غير نقاط.
+const SALAH_SECTION = SECTIONS.find((s) => s.key === 'salah');
+const SALAH_KEYS = SALAH_SECTION.items.map((i) => i.key);
+const PRAYER_MARKS = { mosque: 'في المسجد', home: 'في البيت', missed: 'خرجت عن وقتها' };
+const PRAYER_MARK_VALUES = Object.keys(PRAYER_MARKS);
+
 // الأنظمة والصفوف والشعب والمواد — كلها في src/subject-catalog.js
 const CAT = require('./subject-catalog');
 const SYSTEMS = CAT.SYSTEMS;
@@ -228,6 +236,7 @@ function configPayload() {
     defaultSection: DEFAULT_SECTION,
     tracksByGrade: TRACKS_BY_GRADE,
     prayerPlaces: PRAYER_PLACES,
+    prayerMarks: PRAYER_MARKS,
     sections: SECTIONS,
     totalItems: TOTAL_ITEMS,
     maxPoints: MAX_POINTS,
@@ -251,6 +260,9 @@ module.exports = {
   WEEK_ORDER,
   ADHKAR,
   PRAYER_PLACES,
+  PRAYER_MARKS,
+  PRAYER_MARK_VALUES,
+  SALAH_KEYS,
   SYSTEMS,
   GRADES,
   SECTIONS_BY_SYSTEM_GRADE,

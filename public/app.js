@@ -712,6 +712,7 @@ async function syncQueue() {
             date: e.date,
             student_id: e.studentId || undefined,
             items: e.items,
+            marks: e.marks,
             study_hours: e.study,
             sleep_hours: e.sleep,
             tapped_at: e.tappedAt,
@@ -776,13 +777,18 @@ async function renderSheet() {
   // عشان اللي يشوفه في الفورم هو نفسه اللي بيتقرر عليه
   const overlay = queued || null;
   const sheet = overlay
-    ? { ...baseSheet, items: overlay.items, manual_hours: overlay.study, study_hours: overlay.study, sleep_hours: overlay.sleep }
+    ? { ...baseSheet, items: overlay.items, prayer_marks: overlay.marks || baseSheet.prayer_marks, manual_hours: overlay.study, study_hours: overlay.study, sleep_hours: overlay.sleep }
     : baseSheet;
   S.sheet.id = d.sheet && d.sheet.id ? d.sheet.id : null;
   S.sheet.rev = d.sheet ? Number(d.sheet.rev || 0) : null;
   S.sheet.studentName = d.student.name;
   S.sheet.dateLabel = d.date_label;
   const checked = new Set(sheet.items || []);
+  // علامات الصلاة: م / ب / X — والورقة القديمة اللي ملهاش علامات، بندها المعلّم = «في المسجد»
+  const salahMarks = { ...(sheet.prayer_marks || {}) };
+  for (const it of (S.config.sections.find((x) => x.key === 'salah') || { items: [] }).items) {
+    if (!salahMarks[it.key] && checked.has(it.key)) salahMarks[it.key] = 'mosque';
+  }
   const isToday = d.date === d.today;
   const isYesterday = d.date === new Intl.DateTimeFormat('en-CA', { timeZone: S.config.timezone }).format(new Date(Date.now() - 86400000));
   // الورقة بتتعدل في يومها أو اليوم اللي بعده بس (السيرفر هو اللي بيحكم، والواجهة بتوضّح السبب)
@@ -855,6 +861,25 @@ async function renderSheet() {
   body += `</div>`;
 
   for (const sec of S.config.sections) {
+    if (sec.key === 'salah') {
+      body += `<div class="card">${secTitle(sec.title, `${sec.weight} نقاط للصلاة في المسجد`)}
+        <div class="salah-list">
+          ${sec.items.map((it) => {
+            const mark = salahMarks[it.key] || '';
+            return `<div class="salah-row${mark === 'mosque' ? ' done' : ''}${mark === 'home' ? ' home' : ''}${mark === 'missed' ? ' missed' : ''}" data-row="${it.key}" data-mark="${mark}">
+              <input type="checkbox" class="sr-only" data-key="${it.key}" ${mark === 'mosque' ? 'checked' : ''}${locked ? ' disabled' : ''} tabindex="-1" aria-hidden="true">
+              <span class="salah-label">${esc(it.label)}</span>
+              <div class="salah-choices">
+                ${PRAYER_MARK_ORDER.map((k) => `<button type="button" class="salah-choice s-${k}${mark === k ? ' on' : ''}" data-act="salah-mark" data-key="${it.key}" data-mark="${k}"${locked ? ' disabled' : ''} aria-pressed="${mark === k}" aria-label="${esc(it.label + ' — ' + PRAYER_MARK_HINT[k])}" title="${esc(PRAYER_MARK_HINT[k])}">${PRAYER_MARK_LETTER[k]}</button>`).join('')}
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+        <div class="salah-summary" id="salah-summary"></div>
+        <div class="hint">م = في المسجد (بتاخد نقاط البند)، ب = في البيت، X = خرجت عن وقتها.</div>
+      </div>`;
+      continue;
+    }
     body += `<div class="card">${secTitle(sec.title, `${sec.weight} نقطة للبند`)}
       <div class="checks">
         ${sec.items.map((it) => `
@@ -898,6 +923,7 @@ async function renderSheet() {
 
   shell(body);
   updatePreview();
+  updateSalahSummary();
   const pick = document.getElementById('date-pick');
   if (pick) {
     pick.addEventListener('change', () => {
@@ -910,9 +936,28 @@ async function renderSheet() {
 
 function sheetFormValues() {
   const items = [...document.querySelectorAll('input[data-key]:checked')].map((el) => el.dataset.key);
+  const marks = {};
+  document.querySelectorAll('.salah-row[data-row]').forEach((row) => {
+    if (row.dataset.mark) marks[row.dataset.row] = row.dataset.mark;
+  });
   const study = Number(document.getElementById('study').value) || 0;
   const sleep = Number(document.getElementById('sleep').value) || 0;
-  return { items, study, sleep };
+  return { items, marks, study, sleep };
+}
+
+// ملخّص صغير تحت الصلوات: كام في المسجد وكام في البيت وكام خرجت عن وقتها
+function updateSalahSummary() {
+  const el = document.getElementById('salah-summary');
+  if (!el) return;
+  const counts = { mosque: 0, home: 0, missed: 0 };
+  document.querySelectorAll('.salah-row[data-row]').forEach((row) => {
+    if (counts[row.dataset.mark] != null) counts[row.dataset.mark] += 1;
+  });
+  const parts = [];
+  if (counts.mosque) parts.push(`<span class="s-mosque"><b>${num(counts.mosque)}</b> في المسجد</span>`);
+  if (counts.home) parts.push(`<span class="s-home"><b>${num(counts.home)}</b> في البيت</span>`);
+  if (counts.missed) parts.push(`<span class="s-missed"><b>${num(counts.missed)}</b> خرجت عن وقتها</span>`);
+  el.innerHTML = parts.length ? parts.join(' · ') : 'لسه مفيش صلاة متسجلة';
 }
 
 function previewPoints(items, study, sleep) {
@@ -969,6 +1014,7 @@ async function saveSheet(btn) {
     studentId,
     date,
     items: v.items,
+    marks: v.marks,
     study: v.study,
     sleep: v.sleep,
     tappedAt: new Date().toISOString(),
@@ -1653,6 +1699,11 @@ async function renderCodes() {
 
 /* -------------------------------------------------------------- يوم الطالب */
 
+// حروف علامة الصلاة في الورقة: م = في المسجد، ب = في البيت، X = خرجت عن وقتها
+const PRAYER_MARK_ORDER = ['mosque', 'home', 'missed'];
+const PRAYER_MARK_LETTER = { mosque: 'م', home: 'ب', missed: 'X' };
+const PRAYER_MARK_HINT = { mosque: 'في المسجد', home: 'في البيت', missed: 'خرجت عن وقتها' };
+
 const ICON_GEAR = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.5-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.5l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 11a2 2 0 1 1 0 4z"/></svg>';
 const ICON_MOSQUE = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M12 2c2 2.4 3.4 3.6 3.4 5.2 0 1-.5 1.9-1.4 2.4V13h-4V9.6C9.1 9.1 8.6 8.2 8.6 7.2 8.6 5.6 10 4.4 12 2zM4 13h16v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-7zm7 2v6h2v-6h-2z"/></svg>';
 const ICON_HOME = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"/></svg>';
@@ -2235,6 +2286,27 @@ async function onClick(e) {
       } catch (_) {}
       const card = document.getElementById('daily-card');
       if (card) card.outerHTML = dailyCard();
+      return;
+    }
+    if (act === 'salah-mark') {
+      const row = el.closest('.salah-row');
+      const box = row.querySelector('input[data-key]');
+      const want = el.dataset.mark;
+      const cur = row.dataset.mark || '';
+      // نفس الحرف تاني = مسح العلامة
+      const next = cur === want ? '' : want;
+      row.dataset.mark = next;
+      box.checked = next === 'mosque';
+      row.querySelectorAll('.salah-choice').forEach((b) => {
+        const on = b.dataset.mark === next;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      row.classList.toggle('done', next === 'mosque');
+      row.classList.toggle('home', next === 'home');
+      row.classList.toggle('missed', next === 'missed');
+      updatePreview();
+      updateSalahSummary();
       return;
     }
     if (act === 'save-sheet') return saveSheet(el);
