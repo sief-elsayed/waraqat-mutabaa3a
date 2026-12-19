@@ -66,19 +66,11 @@ const ITEM_KEYS = new Set(ALL_ITEMS.map((i) => i.key));
 const TOTAL_ITEMS = ALL_ITEMS.length;
 
 const STUDY_MAX_POINTS = 20;
-const SLEEP_MAX_POINTS = 10;
-const MAX_POINTS =
-  SECTIONS.reduce((n, s) => n + s.weight * s.items.length, 0) + STUDY_MAX_POINTS + SLEEP_MAX_POINTS;
+// ساعات النوم بتتسجل للمتابعة بس ومش عليها نقاط (قرار المستخدم ١٩ ديسمبر ٢٠٢٦)
+const MAX_POINTS = SECTIONS.reduce((n, s) => n + s.weight * s.items.length, 0) + STUDY_MAX_POINTS;
 
-function sleepPoints(hours) {
-  const h = Number(hours) || 0;
-  if (h >= 7) return 10;
-  if (h >= 5) return 5;
-  return 0;
-}
-
-// النقاط = مجموع أوزان البنود المعلّمة + نقاط المذاكرة (تتناسب مع 6 ساعات) + نقاط النوم
-function computeSheet(itemKeys, studyHours, sleepHours) {
+// النقاط = مجموع أوزان البنود المعلّمة + نقاط المذاكرة (تتناسب مع 6 ساعات)
+function computeSheet(itemKeys, studyHours) {
   const checked = new Set((itemKeys || []).filter((k) => ITEM_KEYS.has(k)));
   const bySection = {};
   let points = 0;
@@ -89,17 +81,14 @@ function computeSheet(itemKeys, studyHours, sleepHours) {
     points += p;
   }
   const study = Math.max(0, Number(studyHours) || 0);
-  const sleep = Math.max(0, Number(sleepHours) || 0);
   const studyPts = Math.min(STUDY_MAX_POINTS, Math.round((Math.min(study, TARGET_STUDY) / TARGET_STUDY) * STUDY_MAX_POINTS));
-  const sleepPts = sleepPoints(sleep);
-  points += studyPts + sleepPts;
+  points += studyPts;
   return {
     points,
     completion: Math.round((checked.size / TOTAL_ITEMS) * 100),
     checkedCount: checked.size,
     bySection,
     studyPoints: studyPts,
-    sleepPoints: sleepPts,
     shortStudy: study < TARGET_STUDY,
   };
 }

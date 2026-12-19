@@ -608,7 +608,7 @@ router.post('/sheet', requireAuth, async (req, res) => {
   const sleep = Math.max(0, Math.min(24, Number(body.sleep_hours) || 0));
   const timerMinutes = (await db.prepare('SELECT COALESCE(SUM(minutes),0) AS m FROM study_sessions WHERE student_id = ? AND day = ?').get(student.id, date)).m;
   const study = Math.round((manual + timerMinutes / 60) * 10) / 10;
-  const calc = D.computeSheet(finalItems, study, sleep);
+  const calc = D.computeSheet(finalItems, study);
 
   // التعارض: الورقة اتغيرت بعد ما العميل فتحها؟ بنرجّع نسخة السيرفر ونسيب القرار للمستخدم.
   const current = await db.prepare('SELECT * FROM sheets WHERE student_id = ? AND day = ?').get(student.id, date);
@@ -1533,7 +1533,7 @@ async function recalcSheet(studentId, day) {
   const timer = (await db.prepare('SELECT COALESCE(SUM(minutes),0) AS m FROM study_sessions WHERE student_id = ? AND day = ?').get(studentId, day)).m;
   const manual = row.manual_hours != null ? row.manual_hours : row.study_hours;
   const total = Math.round((manual + timer / 60) * 10) / 10;
-  const calc = D.computeSheet(items, total, row.sleep_hours);
+  const calc = D.computeSheet(items, total);
   await db.prepare(
     `UPDATE sheets SET manual_hours = ?, timer_minutes = ?, study_hours = ?, points = ?, completion = ?, updated_at = datetime('now')
      WHERE student_id = ? AND day = ?`

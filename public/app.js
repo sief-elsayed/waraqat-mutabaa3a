@@ -822,7 +822,7 @@ async function renderSheet() {
     </div>`;
   }
   if (conflicted) {
-    const minePts = previewPoints(conflicted.items, conflicted.study, conflicted.sleep);
+    const minePts = previewPoints(conflicted.items, conflicted.study);
     const theirs = conflicted.serverSheet || {};
     body += `<div class="banner warn">
       <div class="b-head"><span class="bar"></span>الورقة اتعدلت من حد تاني</div>
@@ -901,6 +901,7 @@ async function renderSheet() {
       <div class="field">
         <label>ساعات النوم</label>
         <input type="number" class="input" id="sleep" min="0" max="24" step="0.5" value="${sheet.sleep_hours === '' ? '' : num(sheet.sleep_hours)}" inputmode="decimal"${locked ? ' disabled' : ''}>
+        <div class="hint">للمتابعة بس — مفيش عليها نقاط.</div>
       </div>
       <div class="hint" id="short-hint"></div>
     </div>
@@ -960,21 +961,21 @@ function updateSalahSummary() {
   el.innerHTML = parts.length ? parts.join(' · ') : 'لسه مفيش صلاة متسجلة';
 }
 
-function previewPoints(items, study, sleep) {
+// النقاط: بنود الورقة + المذاكرة. ساعات النوم للمتابعة بس ومش عليها نقاط.
+function previewPoints(items, study) {
   const cfg = S.config;
   const set = new Set(items);
   let pts = 0;
   for (const sec of cfg.sections) for (const it of sec.items) if (set.has(it.key)) pts += sec.weight;
   const target = cfg.targetStudy || 6;
   pts += Math.min(20, Math.round((Math.min(study, target) / target) * 20));
-  pts += sleep >= 7 ? 10 : sleep >= 5 ? 5 : 0;
   return pts;
 }
 
 function updatePreview() {
   if (!document.getElementById('preview-pts')) return;
   const v = sheetFormValues();
-  document.getElementById('preview-pts').textContent = num(previewPoints(v.items, v.study, v.sleep));
+  document.getElementById('preview-pts').textContent = num(previewPoints(v.items, v.study));
   const total = S.config.totalItems || 24;
   const hint = document.getElementById('short-hint');
   if (hint) {
