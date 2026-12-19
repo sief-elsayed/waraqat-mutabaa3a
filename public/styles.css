@@ -235,6 +235,58 @@ textarea.input { min-height: 96px; resize: vertical; }
 }
 .chk span { font-size: 15px; font-weight: 600; }
 
+/* علامات الصلاة في الورقة: صف لكل صلاة وحروف م / ب / X */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.salah-list { display: grid; gap: 8px; }
+.salah-row {
+  display: flex; align-items: center; gap: 10px; padding: 7px 9px 7px 11px;
+  border-radius: 14px; border: 1.5px solid var(--line); background: var(--card);
+  transition: border-color .15s, background .15s;
+}
+.salah-row .salah-label { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 700; }
+/* الحروف في كبسولة واحدة، والمختار منها بيبان على طول */
+.salah-choices {
+  flex: 0 0 auto; display: flex; gap: 4px; padding: 3px;
+  border-radius: 12px; background: var(--sage); border: 1px solid var(--line-soft);
+}
+.salah-choice {
+  width: 36px; height: 32px; padding: 0; border-radius: 9px; border: 0;
+  background: transparent; color: var(--muted);
+  font-family: inherit; font-size: 15px; font-weight: 800; line-height: 1;
+  display: grid; place-items: center; cursor: pointer;
+  transition: background .15s, color .15s, box-shadow .15s;
+}
+.salah-choice:active { transform: scale(.94); }
+.salah-choice:disabled { opacity: .55; cursor: default; }
+.salah-choice:not(.on):hover { background: rgba(23, 36, 44, .06); }
+.salah-choice.on { color: #fff; box-shadow: 0 2px 6px rgba(23, 36, 44, .22); }
+.salah-choice.s-mosque.on { background: var(--green); }
+.salah-choice.s-home.on { background: var(--gold); }
+.salah-choice.s-missed.on { background: var(--red); }
+.salah-row.done { border-color: var(--green); background: var(--green-soft); }
+.salah-row.home { border-color: var(--gold); background: var(--gold-soft); }
+.salah-row.missed { border-color: var(--red); background: var(--bad-soft); }
+.salah-row.missed .salah-label { color: var(--red); }
+.salah-summary { margin-top: 10px; font-size: 12.5px; color: var(--muted); text-align: center; }
+.salah-summary b { color: var(--ink); font-weight: 800; }
+.salah-summary .s-mosque { color: var(--green); }
+.salah-summary .s-home { color: var(--gold); }
+.salah-summary .s-missed { color: var(--red); }
+@media (max-width: 360px) {
+  .salah-choice { width: 32px; height: 30px; font-size: 14px; }
+  .salah-row .salah-label { font-size: 14px; }
+}
+[data-theme="dark"] .salah-row { background: #14180f; border-color: #2c3324; }
+[data-theme="dark"] .salah-choices { background: #10140d; border-color: #3a4330; }
+[data-theme="dark"] .salah-choice.on { color: #12160f; }
+/* في الدارك: المسجد أخضر مزرق، البيت دهبي، X سالب — عشان التلاتة يتفرقوا بنظرة */
+[data-theme="dark"] .salah-choice.s-mosque.on { background: #2f7d8c; color: #f2fbfd; }
+[data-theme="dark"] .salah-row.done { background: #16262a; border-color: #2f7d8c; }
+[data-theme="dark"] .salah-row.home { background: #262217; border-color: var(--gold); }
+[data-theme="dark"] .salah-summary .s-mosque { color: #7fc3d0; }
+[data-theme="dark"] .salah-row.missed { background: #2a1a18; border-color: var(--red); }
+[data-theme="dark"] .salah-summary b { color: var(--ink); }
+
 /* ------------------------------------------------------------------- table */
 
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -6px; padding-bottom: 4px; }

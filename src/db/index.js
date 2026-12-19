@@ -624,6 +624,8 @@ async function bootstrap() {
   await addColumnIfMissing('sheets', 'synced_late', 'synced_late INTEGER NOT NULL DEFAULT 0');
   // client_id: معرّف الضغطة من الجهاز — عشان إعادة الإرسال ما تتكررش
   await addColumnIfMissing('sheets', 'client_id', 'client_id TEXT');
+  // علامات الصلاة في الورقة: م (المسجد) / ب (البيت) / X (خرجت عن وقتها) لكل صلاة
+  await addColumnIfMissing('sheets', 'prayer_marks', 'prayer_marks TEXT');
   // موديل المواد الجديد: نظام + صف + شعبة + هل بتتحسب في المجموع
   await addColumnIfMissing('groups', 'system', 'system TEXT');
   await addColumnIfMissing('groups', 'section', 'section TEXT');
