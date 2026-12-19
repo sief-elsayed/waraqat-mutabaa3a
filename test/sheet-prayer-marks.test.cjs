@@ -188,7 +188,7 @@ test('sheet prayer marks: student marks his own sheet', async (t) => {
   assert.equal(r.status, 200, r.text.slice(0, 200));
   assert.deepEqual(r.json.sheet.prayer_marks, { salah_fajr: 'mosque', salah_dhuhr: 'home' });
   assert.deepEqual(r.json.sheet.items.filter((k) => k.startsWith('salah_')), ['salah_fajr']);
-  assert.equal(r.json.sheet.points, 4 + 10 + 10 + 5, 'أذكار 4 + الفجر 10 + مذاكرة 3 ساعات 10 + نوم 6 ساعات 5');
+  assert.equal(r.json.sheet.points, 4 + 10 + 10, 'أذكار 4 + الفجر 10 + مذاكرة 3 ساعات 10 (النوم من غير نقاط)');
 });
 
 test('sheet prayer marks: old sheets read as mosque and keep their points', async (t) => {

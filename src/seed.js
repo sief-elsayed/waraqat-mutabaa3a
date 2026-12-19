@@ -200,7 +200,7 @@ async function seed({ force = false } = {}) {
         }
         const study = Math.round((effort * 8 + (rnd() - 0.5) * 2) * 10) / 10;
         const sleep = Math.round((6 + rnd() * 3) * 10) / 10;
-        const calc = D.computeSheet(items, study, sleep);
+        const calc = D.computeSheet(items, study);
         // توزيع ساعات المذاكرة على المواد (ديني/دنيوي) عشان نسب المواد تبان حقيقية
         const totalMin = Math.round(study * 60);
         const mine = allSubjects.filter((x) => D.subjectApplies(st.ctx, x));
