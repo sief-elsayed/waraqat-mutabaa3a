@@ -38,6 +38,7 @@ const SECTIONS = [
     weight: 3,
     items: [
       { key: 'sunan_fajr_2', label: '2 قبل الفجر' },
+      { key: 'sunan_duha', label: 'صلاة الضحى' },
       { key: 'sunan_dhuhr_4_before', label: '4 قبل الظهر' },
       { key: 'sunan_dhuhr_2_after', label: '2 بعد الظهر' },
       { key: 'sunan_asr_4', label: '4 قبل العصر' },
