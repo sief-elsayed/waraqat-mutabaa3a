@@ -2,7 +2,7 @@
 
 /**
  * ساعات النوم بتتسجل للمتابعة بس ومش عليها نقاط.
- * النقاط = بنود الورقة + المذاكرة، وأقصى اليوم 145.
+ * النقاط = بنود الورقة + المذاكرة، وأقصى اليوم 148 (بعد إضافة صلاة الضحى).
  * الأوراق القديمة اللي اتسجلت والنوم كان بيدّي نقاط بتفضل زي ما هي — مفيش إعادة كتابة.
  */
 
@@ -71,7 +71,7 @@ function client(base) {
   };
 }
 
-test('sleep does not score: computeSheet ignores it and the maximum is 145', () => {
+test('sleep does not score: computeSheet ignores it and the maximum is 148', () => {
   const items = ['salah_fajr', 'adhkar_morning', 'sunan_witr'];
   const a = D.computeSheet(items, 6, 0);
   const b = D.computeSheet(items, 6, 5);
@@ -79,10 +79,10 @@ test('sleep does not score: computeSheet ignores it and the maximum is 145', () 
   assert.equal(a.points, b.points);
   assert.equal(a.points, c.points);
   assert.equal(a.points, 10 + 4 + 3 + 20, 'الفجر + ذكر + سنة + مذاكرة ٦ ساعات');
-  assert.equal(D.MAX_POINTS, 145);
-  assert.equal(D.configPayload().maxPoints, 145);
+  assert.equal(D.MAX_POINTS, 148);
+  assert.equal(D.configPayload().maxPoints, 148);
   // أقصى الورقة بالبنود كلها + المذاكرة
-  assert.equal(D.computeSheet([...D.ITEM_KEYS], 6, 0).points, 145);
+  assert.equal(D.computeSheet([...D.ITEM_KEYS], 6, 0).points, 148);
 });
 
 test('sleep hours are stored but add no points, and old scores stay as they are', async (t) => {
@@ -130,5 +130,5 @@ test('sleep hours are stored but add no points, and old scores stay as they are'
 
   // الحد الأقصى في إعدادات التطبيق
   const me = await api.get('/api/me');
-  assert.equal(me.json.config.maxPoints, 145);
+  assert.equal(me.json.config.maxPoints, 148);
 });
