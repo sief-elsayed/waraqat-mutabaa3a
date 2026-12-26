@@ -7,6 +7,7 @@ const D = require('./domain');
 const DAILY = require('./daily');
 const { dayPrayers, METHODS } = require('./prayer');
 const notify = require('./notify');
+const LECTURE = require('./lecture');
 
 const router = express.Router();
 const COOKIE = 'sid';
@@ -468,6 +469,7 @@ router.get('/home', requireAuth, async (req, res) => {
     }
   }
   payload.honor = await honorBoard(user, today);
+  payload.lecture = await lecturePayload(user);
   res.json(payload);
 });
 
@@ -1747,6 +1749,144 @@ router.delete('/review/:id', requireAuth, async (req, res) => {
   if (!row) return fail(res, 404, 'مش موجود.');
   if (row.student_id !== req.user.id) return fail(res, 403, 'مالكش صلاحية.');
   await db.prepare('DELETE FROM review_items WHERE id = ?').run(row.id);
+  res.json({ ok: true });
+});
+
+/* --------------------------------------- «ماذا استفدت من المحاضرة» */
+
+// وقت العشاء يوم الجمعة بنفس طريقة مواقيت التطبيق ونفس موقع المستخدم،
+// عشان الباب يفتح على وقت العشاء الحقيقي مش على ساعة ثابتة.
+async function lectureWindow(user, weekDay) {
+  const today = D.todayStr();
+  const friday = D.isValidDay(weekDay) ? weekDay : LECTURE.fridayOf(today);
+  const settings = await settingsOf(user.id);
+  const sched = prayerSchedule(friday, settings, new Date(), friday === today);
+  const isha = (sched.times || []).find((t) => t.key === 'isha') || null;
+  const win = LECTURE.windowState({ today, friday, now: new Date(), ishaTs: isha ? isha.ts : null });
+  return { ...win, isha_time: isha ? isha.time : null, city: (sched.location && sched.location.city) || null, today };
+}
+
+function lectureClosedMessage(win) {
+  if (win.state === 'before') return 'الباب بيفتح الجمعة بعد العشاء.';
+  if (win.state === 'waiting') return 'لسه ما دخلش وقت العشاء. الباب بيفتح بعد العشاء على طول.';
+  return 'باب الكتابة اتقفل. المداخلة بتتقفل آخر يوم السبت.';
+}
+
+// مداخلات أسبوع معين. القائد بيشوف مجموعته بس، والمشرف والأدمن بيشوفوا الكل.
+async function lectureEntries(user, weekDay) {
+  if (user.role !== 'leader' && user.role !== 'supervisor' && user.role !== 'admin') return [];
+  const rows = await db.prepare(
+      `SELECT b.*, u.name AS student_name, u.group_id AS student_group, g.name AS group_name
+       FROM lecture_benefits b
+       JOIN users u ON u.id = b.student_id
+       LEFT JOIN groups g ON g.id = u.group_id
+       WHERE b.week_day = ?
+       ORDER BY b.updated_at DESC, b.id DESC`
+    )
+    .all(weekDay);
+  if (user.role === 'leader') return rows.filter((r) => r.student_group && r.student_group === user.group_id);
+  return rows;
+}
+
+// آخر ١٠ جمع + عدد المداخلات في كل واحدة (لمنتقي الأسابيع عند القائد)
+async function lectureWeeks(user, currentFriday) {
+  const counts = new Map();
+  const rows = await db.prepare('SELECT week_day, COUNT(*) AS n FROM lecture_benefits GROUP BY week_day').all();
+  for (const r of rows) counts.set(r.week_day, Number(r.n) || 0);
+  const out = [];
+  for (let i = 0; i < 10; i++) {
+    const day = D.addDays(currentFriday, -7 * i);
+    out.push({ week_day: day, label: D.arabicDate(day), count: counts.get(day) || 0 });
+  }
+  return out;
+}
+
+// نفس الشكل بيتستخدم في /home وفي /lecture
+async function lecturePayload(user, weekDay) {
+  const win = await lectureWindow(user, weekDay);
+  const base = {
+    week_day: win.friday,
+    week_label: D.arabicDate(win.friday),
+    saturday_label: D.arabicDate(win.saturday),
+    state: win.state,
+    open: win.open,
+    isha_time: win.isha_time,
+    city: win.city,
+    today: win.today,
+    max_len: LECTURE.MAX_LEN,
+  };
+
+  if (user.role === 'student') {
+    const row = await db.prepare('SELECT * FROM lecture_benefits WHERE student_id = ? AND week_day = ?').get(user.id, win.friday);
+    return {
+      ...base,
+      can_write: win.open,
+      entry: row
+        ? { body: row.body, anonymous: !!row.anonymous, created_at: isoUtc(row.created_at), updated_at: isoUtc(row.updated_at) }
+        : null,
+    };
+  }
+
+  const rows = await lectureEntries(user, win.friday);
+  const students = await visibleStudents(user, 'all');
+  return {
+    ...base,
+    counts: { wrote: rows.length, hidden: rows.filter((r) => r.anonymous).length, students: students.length },
+    entries: rows.map((r) => ({
+      id: r.id,
+      body: r.body,
+      anonymous: !!r.anonymous,
+      // المداخلة المخفية: مفيش اسم ولا مجموعة، عشان محدش يوصل لصاحبها
+      name: r.anonymous ? null : r.student_name,
+      group_name: r.anonymous ? null : r.group_name || null,
+      created_at: isoUtc(r.created_at),
+      updated_at: isoUtc(r.updated_at),
+    })),
+    weeks: await lectureWeeks(user, win.friday),
+  };
+}
+
+router.get('/lecture', requireAuth, async (req, res) => {
+  res.json(await lecturePayload(req.user, req.query.week));
+});
+
+router.post('/lecture', requireAuth, async (req, res) => {
+  const user = req.user;
+  if (user.role !== 'student') return fail(res, 403, 'الكتابة في المحاضرة للطلبة بس.');
+  const body = req.body || {};
+  const win = await lectureWindow(user, body.week_day);
+  if (!win.open) return fail(res, 403, lectureClosedMessage(win));
+  const cleaned = LECTURE.cleanBody(body.body);
+  if (!cleaned.ok) return fail(res, 400, cleaned.error);
+  const anonymous = body.anonymous ? 1 : 0;
+
+  const existing = await db.prepare('SELECT id FROM lecture_benefits WHERE student_id = ? AND week_day = ?').get(user.id, win.friday);
+  if (existing) {
+    await db
+      .prepare("UPDATE lecture_benefits SET body = ?, anonymous = ?, group_id = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(cleaned.body, anonymous, user.group_id || null, existing.id);
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO lecture_benefits (student_id, group_id, week_day, body, anonymous, created_at, updated_at)
+         VALUES (?,?,?,?,?,datetime('now'),datetime('now'))`
+      )
+      .run(user.id, user.group_id || null, win.friday, cleaned.body, anonymous);
+  }
+  res.json({ ok: true, week_day: win.friday, updated: !!existing, anonymous: !!anonymous });
+});
+
+// القائد/المشرف/الأدمن بيمسحوا مداخلة مسيئة. صاحب المداخلة بيفضل متسجل في الداتابيز،
+// والمسح بيتم بالرقم، فمفيش أي شاشة بتعرض الاسم لو الطالب اختار إنه مخفي.
+router.delete('/lecture/:id', requireAuth, async (req, res) => {
+  const user = req.user;
+  if (user.role === 'student') return fail(res, 403, 'مش من صلاحيتك.');
+  const row = await db
+    .prepare('SELECT b.id, u.group_id AS student_group FROM lecture_benefits b JOIN users u ON u.id = b.student_id WHERE b.id = ?')
+    .get(Number(req.params.id));
+  if (!row) return fail(res, 404, 'المداخلة مش موجودة.');
+  if (user.role === 'leader' && row.student_group !== user.group_id) return fail(res, 403, 'المداخلة دي مش في مجموعتك.');
+  await db.prepare('DELETE FROM lecture_benefits WHERE id = ?').run(row.id);
   res.json({ ok: true });
 });
 
