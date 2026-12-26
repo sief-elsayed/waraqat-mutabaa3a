@@ -27,6 +27,7 @@ const S = {
   sr: { id: null, data: null, offset: 0 },
   home: null,
   adhkar: { tab: 'morning' },
+  lecture: { draft: '', anonymous: false, editing: false, week: null, data: null },
   tick: null,
 };
 
@@ -248,6 +249,7 @@ function tabsHtml() {
   if (S.me.role !== 'student') pills.push(['group', 'المجموعة']);
   if (LEARN_UI && S.me.role === 'student') pills.push(['exams', 'الامتحانات']);
   if (LEARN_UI && S.me.role !== 'student') pills.push(['exams', 'الامتحانات']);
+  if (S.me.role !== 'student') pills.push(['lecture', 'المحاضرة']);
   if (S.me.role !== 'student') pills.push(['codes', 'الأكواد']);
   if (S.me.role !== 'student' && S.me.is_student) pills.push(['my-sheet', 'ورقتي']);
   if (SUBJECTS_UI && (S.me.role === 'admin' || S.me.role === 'supervisor')) pills.push(['subjects', 'المواد']);
@@ -529,6 +531,7 @@ async function renderHome() {
       </div>
       <div class="progress-wrap"><div class="progress-track"><div class="progress-fill" style="width:${pct(s.today_completion, 100)}%"></div></div></div>
       ${!s.today_saved ? `<div class="card tight"><div class="person-row"><div class="nm"><b class="warn-text">لسه ما سجلتش ورقة النهارده</b><span>دقيقة واحدة وتخلص</span></div><button class="btn small" data-act="go" data-view="sheet">افتح الورقة</button></div></div>` : ''}`;
+    afterStats += lectureCard(d.lecture);
     main =
       daySections(s.day) +
       `<div class="card">
@@ -551,6 +554,8 @@ async function renderHome() {
         <div class="stat ${t.short_today ? 'warn' : ''}"><div class="num">${num(t.short_today)}</div><div class="cap">تقصير في المذاكرة</div></div>
         <div class="stat"><div class="num">${num(t.avg_week_points)}</div><div class="cap">متوسط نقاط الأسبوع</div></div>
       </div>`;
+
+    main += lectureAdminCard(d.lecture);
 
     if (t.groups.length > 1) {
       main += `<div class="card">${secTitle('المجموعات')}
@@ -1053,6 +1058,115 @@ async function saveSheet(btn) {
 }
 
 /* ---------------------------------------------------------------- messages */
+
+/* --------------------------------------- «ماذا استفدت من المحاضرة» */
+/* الباب بيفتح بعد العشاء يوم الجمعة ويفضل لحد آخر السبت (بيجي من السيرفر). */
+
+function lectureCard(L) {
+  if (!L) return '';
+  const head = secTitle('ماذا استفدت من المحاضرة', L.week_label);
+  const entry = L.entry;
+
+  if (!L.open) {
+    const when =
+      L.state === 'waiting'
+        ? `بتفتح بعد العشاء النهارده${L.isha_time ? ' (' + L.isha_time + ')' : ''}`
+        : L.state === 'before'
+          ? `بتفتح الجمعة بعد العشاء${L.isha_time ? ' (' + L.isha_time + ')' : ''}`
+          : 'الكتابة اتقفلت';
+    return `<div class="card">${head}
+      <div class="hint">${esc(when)}</div>
+      ${entry ? `<div class="lec-text">${esc(entry.body)}</div>
+        <div class="lec-meta">${entry.anonymous ? 'ظهرت من غير اسمك' : 'ظهرت باسمك'} · القيد اتقفل</div>` : ''}
+    </div>`;
+  }
+
+  if (entry && !S.lecture.editing) {
+    return `<div class="card">${head}
+      <div class="lec-text">${esc(entry.body)}</div>
+      <div class="lec-meta">${entry.anonymous ? 'ظاهرة من غير اسمك' : 'ظاهرة باسمك'} · تقدر تعدّلها لحد آخر السبت</div>
+      <div class="btn-row end"><button class="btn small outline" data-act="lecture-edit">عدّل</button></div>
+    </div>`;
+  }
+
+  return `<div class="card">${head}
+    <div class="hint">اكتب اللي استفدت منه في محاضرة ${esc(L.week_label)}. الكتابة والتعديل لحد آخر السبت.</div>
+    <textarea class="input lec-input" id="lecture-body" maxlength="${num(L.max_len || 1000)}" placeholder="اللي استفدت منه...">${esc(S.lecture.draft || '')}</textarea>
+    <label class="lec-anon">
+      <input type="checkbox" id="lecture-anon" ${S.lecture.anonymous ? 'checked' : ''}>
+      <span>خلي اسمي مخفي</span>
+    </label>
+    <div class="hint">لو الاسم مخفي، المداخلة بتظهر باسم «طالب» ومحدش في التطبيق بيعرف صاحبها.</div>
+    <div class="btn-row end">
+      ${entry ? '<button class="btn small outline" data-act="lecture-cancel">إلغاء</button>' : ''}
+      <button class="btn" data-act="lecture-save">حفظ</button>
+    </div>
+  </div>`;
+}
+
+function lectureAdminCard(L) {
+  if (!L) return '';
+  const c = L.counts || { wrote: 0, hidden: 0, students: 0 };
+  const state = L.open
+    ? 'مفتوح دلوقتي'
+    : L.state === 'waiting'
+      ? 'بيفتح بعد العشاء'
+      : L.state === 'before'
+        ? 'لسه ما فتحش'
+        : 'اتقفل';
+  return `<div class="card">
+    ${secTitle('ماذا استفدت من المحاضرة', L.week_label)}
+    <div class="lec-counts">
+      <div class="lec-count"><b>${num(c.wrote)}</b><span>كتبوا</span></div>
+      <div class="lec-count"><b>${num(c.hidden)}</b><span>من غير اسم</span></div>
+      <div class="lec-count"><b>${num(c.students)}</b><span>الطلاب</span></div>
+    </div>
+    <div class="hint">${esc(state)}${L.isha_time ? ' · العشاء ' + esc(L.isha_time) : ''}</div>
+    <div class="btn-row end"><button class="btn small" data-act="go" data-view="lecture">شوف المداخلات</button></div>
+  </div>`;
+}
+
+async function renderLecture() {
+  loading('list');
+  const q = S.lecture.week ? '?week=' + encodeURIComponent(S.lecture.week) : '';
+  const d = await api('/api/lecture' + q);
+  S.lecture.data = d;
+  S.lecture.week = d.week_day;
+  const c = d.counts || { wrote: 0, hidden: 0, students: 0 };
+  const rows = (d.entries || [])
+    .map(
+      (e) => `<div class="lec-row">
+      <div class="lec-row-top">
+        <b>${esc(e.anonymous ? 'طالب' : e.name || 'طالب')}</b>
+        ${!e.anonymous && e.group_name ? `<span>${esc(e.group_name)}</span>` : ''}
+        ${e.anonymous ? '<span class="lec-hid">من غير اسم</span>' : ''}
+        <button class="rev-del" data-act="lecture-del" data-id="${e.id}" title="مسح">×</button>
+      </div>
+      <div class="lec-text">${esc(e.body)}</div>
+    </div>`
+    )
+    .join('');
+  const weeks = (d.weeks || [])
+    .map((w) => `<option value="${w.week_day}" ${w.week_day === d.week_day ? 'selected' : ''}>${esc(w.label)} (${num(w.count)})</option>`)
+    .join('');
+  shell(`
+    <div class="lec-head">
+      <h1>المحاضرة</h1>
+      <p>${esc(d.week_label)} · ${d.open ? 'مفتوح' : 'مقفول'}${d.isha_time ? ' · العشاء ' + esc(d.isha_time) : ''}</p>
+    </div>
+    <div class="card">
+      <div class="lec-counts">
+        <div class="lec-count"><b>${num(c.wrote)}</b><span>كتبوا</span></div>
+        <div class="lec-count"><b>${num(c.hidden)}</b><span>من غير اسم</span></div>
+        <div class="lec-count"><b>${num(c.students)}</b><span>الطلاب</span></div>
+      </div>
+      ${weeks ? `<div class="field"><label>الأسبوع</label><select class="input" data-act="lecture-week">${weeks}</select></div>` : ''}
+    </div>
+    <div class="card">
+      ${rows || '<div class="empty">محدش كتب حاجة الأسبوع ده</div>'}
+    </div>
+  `);
+}
 
 /* ------------------------------------------------- أذكار الصباح والمساء */
 /* شاشة قراءة بس: النص كامل، وعدد المرات، والتخريج.
@@ -2122,6 +2236,7 @@ async function go(view, opts) {
   try {
     if (view === 'home') await renderHome();
     else if (view === 'adhkar') renderAdhkar();
+    else if (view === 'lecture') await renderLecture();
     else if (view === 'sheet') await renderSheet();
     else if (view === 'messages') await renderMessages();
     else if (view === 'report') await renderReport();
@@ -2300,6 +2415,37 @@ async function onClick(e) {
       S.group.editing = null;
       toast('اتحفظ ✓');
       return renderGroup();
+    }
+    if (act === 'lecture-save') {
+      const ta = document.getElementById('lecture-body');
+      const anon = document.getElementById('lecture-anon');
+      const body = ta ? ta.value : '';
+      S.lecture.draft = body;
+      S.lecture.anonymous = !!(anon && anon.checked);
+      await api('/api/lecture', { body: { body, anonymous: S.lecture.anonymous } });
+      S.lecture.editing = false;
+      S.lecture.draft = '';
+      S.lecture.anonymous = false;
+      toast('اتحفظ ✓');
+      return renderHome();
+    }
+    if (act === 'lecture-edit') {
+      const L = S.home && S.home.lecture;
+      S.lecture.editing = true;
+      S.lecture.draft = (L && L.entry && L.entry.body) || '';
+      S.lecture.anonymous = !!(L && L.entry && L.entry.anonymous);
+      return renderHome();
+    }
+    if (act === 'lecture-cancel') {
+      S.lecture.editing = false;
+      S.lecture.draft = '';
+      S.lecture.anonymous = false;
+      return renderHome();
+    }
+    if (act === 'lecture-del') {
+      await api('/api/lecture/' + el.dataset.id, { method: 'DELETE' });
+      toast('اتمسحت');
+      return renderLecture();
     }
     if (act === 'open-adhkar') { S.adhkar.tab = 'morning'; return go('adhkar'); }
     if (act === 'zk-tab') {
@@ -2555,6 +2701,10 @@ async function onClick(e) {
 
 function onChange(e) {
   const t = e.target;
+  if (t.dataset.act === 'lecture-week') {
+    S.lecture.week = t.value;
+    return renderLecture();
+  }
   if (t.matches('input[data-key]') || t.id === 'study' || t.id === 'sleep') updatePreview();
   if (t.dataset.act === 'sheet-day') {
     const v = t.value;
