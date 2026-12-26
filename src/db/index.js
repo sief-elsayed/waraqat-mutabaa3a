@@ -267,6 +267,8 @@ CREATE TABLE IF NOT EXISTS lecture_benefits (
   week_day   TEXT NOT NULL,
   body       TEXT NOT NULL,
   anonymous  INTEGER NOT NULL DEFAULT 0,
+  hidden_at  TEXT,
+  hidden_by  {{BIGINT}} REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT,
   updated_at TEXT,
   UNIQUE (student_id, week_day)
@@ -654,6 +656,9 @@ async function bootstrap() {
   await addColumnIfMissing('subjects', 'hidden', 'hidden INTEGER NOT NULL DEFAULT 0');
   // catalog_seed = 1 يعني الصف ده من كتالوج البذور (مش مادة قديمة ولا مادة عملها الأدمن)
   await addColumnIfMissing('subjects', 'catalog_seed', 'catalog_seed INTEGER NOT NULL DEFAULT 0');
+  // مداخلات المحاضرة: الإخفاء بدل المسح — المداخلة بتفضل في السجل للأبد
+  await addColumnIfMissing('lecture_benefits', 'hidden_at', 'hidden_at TEXT');
+  await addColumnIfMissing('lecture_benefits', 'hidden_by', 'hidden_by BIGINT');
 }
 
 module.exports = { db, bootstrap, ENGINE, SCHEMA_SQL, toPgSql, toPgSchema, toSqliteSchema };

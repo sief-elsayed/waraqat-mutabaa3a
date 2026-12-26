@@ -18,6 +18,14 @@ test('الجمعة بتاعة المحاضرة: الجمعة نفسها، وال
   assert.strictEqual(L.fridayOf('2027-01-01'), '2027-01-01', 'الجمعة الجاية نفسها');
 });
 
+test('آخر محاضرة اتفتح بابها: الجمعة والسبت نفس الأسبوع، والأيام اللي قبلها ترجع لأسبوع فات', () => {
+  assert.strictEqual(L.latestFriday(FRI), FRI, 'الجمعة');
+  assert.strictEqual(L.latestFriday(SAT), FRI, 'السبت');
+  assert.strictEqual(L.latestFriday('2026-12-27'), FRI, 'الأحد بيرجع لجمعة الأسبوع اللي فات');
+  assert.strictEqual(L.latestFriday('2026-12-24'), '2026-12-18', 'الخميس بيرجع لجمعة الأسبوع اللي فات');
+  assert.strictEqual(L.latestFriday('2026-12-23'), '2026-12-18', 'الأربعاء برضه');
+});
+
 test('الباب: مقفول قبل الجمعة، ومستني قبل العشاء، ومفتوح من العشاء لآخر السبت', () => {
   const before = L.windowState({ today: '2026-12-24', friday: FRI, now: new Date('2026-12-24T10:00:00Z'), ishaTs: ISHA });
   assert.strictEqual(before.state, 'before');
@@ -57,6 +65,24 @@ test('تنضيف النص: فاضي وطويل أوي بيترفضوا، وال�
   assert.strictEqual(good.body, 'استفدت إن الوقت أمانة');
 });
 
+test('أرشيف الأسابيع: من أول أسبوع للأحدث، من غير أي قطع', () => {
+  const current = '2026-12-25';
+  const one = L.weekList('2026-12-25', current);
+  assert.deepStrictEqual(one, ['2026-12-25'], 'أسبوع واحد');
+
+  const three = L.weekList('2026-12-11', current);
+  assert.deepStrictEqual(three, ['2026-12-25', '2026-12-18', '2026-12-11'], 'الأحدث الأول وكل أسبوع موجود');
+
+  // تاريخ طويل: ٥٢ أسبوع كاملين، مفيش أسبوع بيتقطع
+  const long = L.weekList('2025-12-26', current);
+  assert.strictEqual(long.length, 53, 'سنة كاملة + الأسبوع الحالي');
+  assert.strictEqual(long[0], current, 'الأحدث الأول');
+  assert.strictEqual(long[long.length - 1], '2025-12-26', 'وأول أسبوع لسه موجود');
+  for (let i = 1; i < long.length; i++) {
+    assert.strictEqual(L.weekList(long[i], long[i - 1])[0], long[i - 1], 'كل خطوة أسبوع واحد بالظبط');
+  }
+});
+
 test('الجدول والمسارات موجودة', () => {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -67,5 +93,8 @@ test('الجدول والمسارات موجودة', () => {
   assert.ok(/UNIQUE \(student_id, week_day\)/.test(schema), 'مداخلة واحدة للطالب في الأسبوع');
   assert.ok(api.includes("router.get('/lecture'"), 'مسار القراءة');
   assert.ok(api.includes("router.post('/lecture'"), 'مسار الكتابة');
-  assert.ok(api.includes("router.delete('/lecture/:id'"), 'مسار المسح');
+  assert.ok(api.includes("router.post('/lecture/:id/hide'"), 'مسار الإخفاء');
+  assert.ok(!api.includes("router.delete('/lecture"), 'مفيش مسح خالص لمداخلات المحاضرة');
+  assert.ok(!/DELETE FROM lecture_benefits/i.test(api), 'مفيش أي استعلام بيمسح مداخلة');
+  assert.ok(schema.includes('hidden_at') && schema.includes('hidden_by'), 'الإخفاء متسجل بمين وامتى');
 });

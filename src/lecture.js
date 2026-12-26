@@ -30,6 +30,16 @@ function fridayOf(today) {
 }
 
 /**
+ * آخر محاضرة بابها اتفتح (اللي الكلام عنها دلوقتي):
+ *  - الجمعة والسبت: محاضرة الأسبوع ده.
+ *  - من الأحد للخميس: محاضرة الجمعة اللي فاتت (الجاية لسه ما فتحتش).
+ */
+function latestFriday(today) {
+  const f = fridayOf(today);
+  return f > today ? D.addDays(f, -7) : f;
+}
+
+/**
  * حالة الباب.
  * today/friday: تواريخ YYYY-MM-DD محلية، now: Date، ishaTs: وقت العشاء يوم الجمعة (ISO).
  * الحالة: before (لسه الجمعة ما جاتش) / waiting (الجمعة قبل العشاء) /
@@ -56,6 +66,23 @@ function windowState({ today, friday, now, ishaTs }) {
   };
 }
 
+/**
+ * كل أسابيع المحاضرة من أول أسبوع لآخر أسبوع، الأحدث الأول.
+ * مفيش أي حد أقصى للعدد: الأسبوع اللي عدّ ما بيختفيش أبدًا.
+ */
+function weekList(fromDay, currentFriday) {
+  const out = [];
+  const start = fromDay && D.isValidDay(fromDay) ? fromDay : currentFriday;
+  let day = currentFriday;
+  let guard = 0;
+  while (day >= start && guard++ < 5200) {
+    out.push(day);
+    day = D.addDays(day, -7);
+  }
+  if (!out.length) out.push(currentFriday);
+  return out;
+}
+
 /** تنضيف النص اللي الطالب كتبه + التحقق من الطول. بيرجّع { ok, body, error }. */
 function cleanBody(raw) {
   const body = String(raw == null ? '' : raw).replace(/\r\n/g, '\n').trim();
@@ -64,4 +91,4 @@ function cleanBody(raw) {
   return { ok: true, body, error: null };
 }
 
-module.exports = { fridayOf, windowState, cleanBody, MIN_LEN, MAX_LEN };
+module.exports = { fridayOf, latestFriday, windowState, weekList, cleanBody, MIN_LEN, MAX_LEN };
