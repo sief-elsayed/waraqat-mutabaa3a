@@ -26,6 +26,7 @@ const S = {
   sub: { id: null, name: '' },
   sr: { id: null, data: null, offset: 0 },
   home: null,
+  adhkar: { tab: 'morning' },
   tick: null,
 };
 
@@ -1053,6 +1054,42 @@ async function saveSheet(btn) {
 
 /* ---------------------------------------------------------------- messages */
 
+/* ------------------------------------------------- أذكار الصباح والمساء */
+/* شاشة قراءة بس: النص كامل، وعدد المرات، والتخريج.
+   العدّادات اللي في الرئيسية زي ما هي — الشاشة دي بتقرأ بس. */
+function renderAdhkar() {
+  const D = window.ADHKAR_READ;
+  const tab = S.adhkar && S.adhkar.tab === 'evening' ? 'evening' : 'morning';
+  if (!D || !D[tab]) {
+    return shell('<div class="card"><div class="empty">نصوص الأذكار مش محمّلة. جرّب تحدّث الصفحة.</div></div>');
+  }
+  const list = D[tab];
+  const rows = list
+    .map(
+      (e, i) => `<article class="zk">
+      <div class="zk-top">
+        <span class="zk-n">${num(i + 1)}</span>
+        <span class="zk-count">${esc(e.count)}</span>
+      </div>
+      <p class="zk-text">${esc(e.text)}</p>
+      <div class="zk-src">${esc(e.src)}</div>
+    </article>`
+    )
+    .join('');
+  shell(`
+    <div class="zk-head">
+      <h1>أذكار الصباح والمساء</h1>
+      <p>${num(list.length)} ذكر — من «حصن المسلم»</p>
+    </div>
+    <div class="zk-tabs">
+      <button class="zk-tab ${tab === 'morning' ? 'on' : ''}" data-act="zk-tab" data-tab="morning">الصباح <b>${num(D.morning.length)}</b></button>
+      <button class="zk-tab ${tab === 'evening' ? 'on' : ''}" data-act="zk-tab" data-tab="evening">المساء <b>${num(D.evening.length)}</b></button>
+    </div>
+    <div class="zk-list">${rows}</div>
+    <div class="zk-foot">النصوص والتخريج من «حصن المسلم من أذكار الكتاب والسنة» — سعيد بن علي بن وهف القحطاني.</div>
+  `);
+}
+
 async function renderMessages() {
   loading('list');
   const d = await api('/api/messages');
@@ -1795,6 +1832,7 @@ function adhkarCard(day) {
         )
         .join('')}
     </div>
+    <button class="btn small outline zk-open" data-act="open-adhkar">اقرأ الأذكار كاملة</button>
   </div>`;
 }
 
@@ -2083,6 +2121,7 @@ async function go(view, opts) {
   if (S.me) loading(kindFor(view));
   try {
     if (view === 'home') await renderHome();
+    else if (view === 'adhkar') renderAdhkar();
     else if (view === 'sheet') await renderSheet();
     else if (view === 'messages') await renderMessages();
     else if (view === 'report') await renderReport();
@@ -2261,6 +2300,11 @@ async function onClick(e) {
       S.group.editing = null;
       toast('اتحفظ ✓');
       return renderGroup();
+    }
+    if (act === 'open-adhkar') { S.adhkar.tab = 'morning'; return go('adhkar'); }
+    if (act === 'zk-tab') {
+      S.adhkar.tab = el.dataset.tab === 'evening' ? 'evening' : 'morning';
+      return renderAdhkar();
     }
     if (act === 'nav-back') {
       if (navDepth > 0) history.back();
