@@ -11,7 +11,7 @@
 
 // رقم النسخة مرة واحدة: منه بيتكوّن اسم الكاش و?v= بتاع الملفات،
 // عشان الاتنين ما يختلفوش أبدًا (كان ?v=v8 مرة).
-const VERSION = 14;
+const VERSION = 15;
 const CACHE = 'waraqat-shell-v' + VERSION;
 
 // ملفات الهيكل اللي بتتغير مع كل نشر — دي اللي بتتاخد من الشبكة الأول
@@ -21,6 +21,7 @@ const NETWORK_FIRST = [
   '/app.js',
   '/styles.css',
   '/daily-lines.js',
+  '/adhkar-texts.js',
   '/learn-ui.js',
   '/manifest.json',
   '/logo.svg',
@@ -31,6 +32,7 @@ const SHELL = [
   '/index.html',
   '/styles.css?v=' + VERSION,
   '/daily-lines.js?v=' + VERSION,
+  '/adhkar-texts.js?v=' + VERSION,
   '/app.js?v=' + VERSION,
   '/learn-ui.js?v=' + VERSION,
   '/logo.svg',
