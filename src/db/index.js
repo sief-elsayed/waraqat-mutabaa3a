@@ -260,6 +260,18 @@ CREATE TABLE IF NOT EXISTS review_items (
   done_at    TEXT
 );
 
+CREATE TABLE IF NOT EXISTS lecture_benefits (
+  id         {{PK}},
+  student_id {{BIGINT}} NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  group_id   {{BIGINT}} REFERENCES groups(id) ON DELETE SET NULL,
+  week_day   TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  anonymous  INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT,
+  updated_at TEXT,
+  UNIQUE (student_id, week_day)
+);
+
 CREATE TABLE IF NOT EXISTS user_settings (
   user_id  {{BIGINT}} PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   lat      {{REAL}},
@@ -276,6 +288,8 @@ CREATE INDEX IF NOT EXISTS idx_subject_logs ON subject_logs (student_id, day);
 CREATE INDEX IF NOT EXISTS idx_sessions ON study_sessions (student_id, day);
 CREATE INDEX IF NOT EXISTS idx_review ON review_items (student_id, status);
 CREATE INDEX IF NOT EXISTS idx_codes_code ON codes (code);
+CREATE INDEX IF NOT EXISTS idx_lecture_week ON lecture_benefits (week_day);
+CREATE INDEX IF NOT EXISTS idx_lecture_group ON lecture_benefits (group_id, week_day);
 `;
 
 /* --------------------------------------------------------------- لهجات SQL */
