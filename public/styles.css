@@ -778,3 +778,45 @@ table.rep tfoot td { font-weight: 900; color: var(--green); background: var(--ti
 /* شريط الرجوع — بيظهر في أي شاشة ليها شاشة قبلها */
 .nav-back { display: flex; margin: 0 0 10px; }
 .nav-back .btn { min-height: 38px; padding: 6px 16px; font-size: 13.5px; }
+
+
+/* --------------------------------------- شاشة أذكار الصباح والمساء (قراءة) */
+.zk-head { padding: 2px 4px 10px; }
+.zk-head h1 { margin: 0; font-size: 20px; font-weight: 900; color: var(--green); }
+.zk-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+
+.zk-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 2px 0 14px; }
+.zk-tab {
+  font-family: inherit; font-size: 14.5px; font-weight: 700; padding: 11px 8px; cursor: pointer;
+  border-radius: 14px; border: 1.5px solid var(--line-soft); background: var(--card); color: var(--green);
+}
+.zk-tab b { font-weight: 700; font-size: 12px; color: var(--muted); margin-inline-start: 4px; }
+.zk-tab.on { background: var(--green); border-color: var(--green); color: #fff; box-shadow: 0 2px 10px rgba(15,76,92,.18); }
+.zk-tab.on b { color: rgba(255,255,255,.78); }
+
+.zk-list { display: grid; gap: 12px; }
+.zk {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 15px 16px 12px;
+}
+.zk-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.zk-n {
+  width: 26px; height: 26px; border-radius: 50%; background: var(--green-soft); color: var(--green);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 700;
+}
+.zk-count {
+  font-size: 12.5px; font-weight: 700; color: var(--gold); background: var(--gold-soft);
+  border-radius: 999px; padding: 4px 12px; white-space: nowrap;
+}
+/* النص طويل، فبياخد سطر مريح: مقاس أكبر وتباعد أوسع من باقي التطبيق */
+.zk-text { margin: 0; font-size: 17px; line-height: 2.05; text-align: right; color: var(--ink); }
+.zk-src {
+  margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--line-soft);
+  font-size: 11.5px; color: var(--muted);
+}
+.zk-foot { margin: 14px 4px 0; font-size: 11.5px; color: var(--muted); text-align: center; line-height: 1.85; }
+.zk-open { width: 100%; margin-top: 12px; }
+
+@media (max-width: 380px) {
+  .zk-text { font-size: 16px; line-height: 2; }
+}
