@@ -1073,7 +1073,7 @@ function lectureCard(L) {
         ? `بتفتح بعد العشاء النهارده${L.isha_time ? ' (' + L.isha_time + ')' : ''}`
         : L.state === 'before'
           ? `بتفتح الجمعة بعد العشاء${L.isha_time ? ' (' + L.isha_time + ')' : ''}`
-          : 'الكتابة اتقفلت';
+          : `الكتابة اتقفلت · الجمعة الجاية ${esc(L.next_week_label || '')} بعد العشاء`;
     return `<div class="card">${head}
       <div class="hint">${esc(when)}</div>
       ${entry ? `<div class="lec-text">${esc(entry.body)}</div>
@@ -1132,23 +1132,39 @@ async function renderLecture() {
   const d = await api('/api/lecture' + q);
   S.lecture.data = d;
   S.lecture.week = d.week_day;
-  const c = d.counts || { wrote: 0, hidden: 0, students: 0 };
+  const c = d.counts || { wrote: 0, hidden: 0, removed: 0, students: 0 };
+  const isAdmin = S.me && S.me.role === 'admin';
+
   const rows = (d.entries || [])
     .map(
-      (e) => `<div class="lec-row">
+      (e) => `<div class="lec-row ${e.hidden ? 'lec-off' : ''}">
       <div class="lec-row-top">
         <b>${esc(e.anonymous ? 'طالب' : e.name || 'طالب')}</b>
         ${!e.anonymous && e.group_name ? `<span>${esc(e.group_name)}</span>` : ''}
         ${e.anonymous ? '<span class="lec-hid">من غير اسم</span>' : ''}
-        <button class="rev-del" data-act="lecture-del" data-id="${e.id}" title="مسح">×</button>
+        ${e.hidden ? '<span class="lec-hid lec-hid-off">مخفية</span>' : ''}
+        ${e.hidden ? '' : `<button class="lec-btn" data-act="lecture-hide" data-id="${e.id}">إخفاء</button>`}
       </div>
       <div class="lec-text">${esc(e.body)}</div>
+      ${e.hidden && isAdmin ? `<div class="lec-meta">أخفاها ${esc(e.hidden_by || '—')}${e.hidden_at ? ' · ' + esc(timeLabel(e.hidden_at)) : ''}</div>` : ''}
     </div>`
     )
     .join('');
-  const weeks = (d.weeks || [])
-    .map((w) => `<option value="${w.week_day}" ${w.week_day === d.week_day ? 'selected' : ''}>${esc(w.label)} (${num(w.count)})</option>`)
-    .join('');
+
+  // أرشيف الأسابيع: كل أسبوع من أول واحد، الأحدث الأول، مقسّم بالشهر
+  let weekHtml = '';
+  let lastMonth = '';
+  for (const w of d.weeks || []) {
+    if (w.month !== lastMonth) {
+      weekHtml += `<div class="wk-month">${esc(w.month)}</div>`;
+      lastMonth = w.month;
+    }
+    weekHtml += `<button class="wk ${w.week_day === d.week_day ? 'on' : ''}" data-act="lecture-week" data-week="${w.week_day}">
+        <span class="wk-d">${esc(w.short)}</span>
+        <span class="wk-n">${num(w.count)}${w.hidden ? ' · ' + num(w.hidden) + ' مخفية' : ''}</span>
+      </button>`;
+  }
+
   shell(`
     <div class="lec-head">
       <h1>المحاضرة</h1>
@@ -1158,12 +1174,14 @@ async function renderLecture() {
       <div class="lec-counts">
         <div class="lec-count"><b>${num(c.wrote)}</b><span>كتبوا</span></div>
         <div class="lec-count"><b>${num(c.hidden)}</b><span>من غير اسم</span></div>
+        ${isAdmin ? `<div class="lec-count"><b>${num(c.removed)}</b><span>مخفية</span></div>` : ''}
         <div class="lec-count"><b>${num(c.students)}</b><span>الطلاب</span></div>
       </div>
-      ${weeks ? `<div class="field"><label>الأسبوع</label><select class="input" data-act="lecture-week">${weeks}</select></div>` : ''}
+      <div class="wk-scroll">${weekHtml}</div>
     </div>
     <div class="card">
       ${rows || '<div class="empty">محدش كتب حاجة الأسبوع ده</div>'}
+      <div class="hint">مفيش حذف خالص: «إخفاء» بتشيل المداخلة من القائمة وبس، وبتفضل في السجل.</div>
     </div>
   `);
 }
@@ -2442,9 +2460,14 @@ async function onClick(e) {
       S.lecture.anonymous = false;
       return renderHome();
     }
-    if (act === 'lecture-del') {
-      await api('/api/lecture/' + el.dataset.id, { method: 'DELETE' });
-      toast('اتمسحت');
+    if (act === 'lecture-hide') {
+      if (!confirm('تخفي المداخلة؟ مش هتتمسح، هتختفي من القائمة وبس.')) return;
+      await api('/api/lecture/' + el.dataset.id + '/hide', { body: {} });
+      toast('اتخفت');
+      return renderLecture();
+    }
+    if (act === 'lecture-week') {
+      S.lecture.week = el.dataset.week;
       return renderLecture();
     }
     if (act === 'open-adhkar') { S.adhkar.tab = 'morning'; return go('adhkar'); }
@@ -2701,10 +2724,6 @@ async function onClick(e) {
 
 function onChange(e) {
   const t = e.target;
-  if (t.dataset.act === 'lecture-week') {
-    S.lecture.week = t.value;
-    return renderLecture();
-  }
   if (t.matches('input[data-key]') || t.id === 'study' || t.id === 'sleep') updatePreview();
   if (t.dataset.act === 'sheet-day') {
     const v = t.value;
