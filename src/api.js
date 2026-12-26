@@ -1758,7 +1758,7 @@ router.delete('/review/:id', requireAuth, async (req, res) => {
 // عشان الباب يفتح على وقت العشاء الحقيقي مش على ساعة ثابتة.
 async function lectureWindow(user, weekDay) {
   const today = D.todayStr();
-  const friday = D.isValidDay(weekDay) ? weekDay : LECTURE.fridayOf(today);
+  const friday = D.isValidDay(weekDay) ? weekDay : LECTURE.latestFriday(today);
   const settings = await settingsOf(user.id);
   const sched = prayerSchedule(friday, settings, new Date(), friday === today);
   const isha = (sched.times || []).find((t) => t.key === 'isha') || null;
@@ -1773,32 +1773,72 @@ function lectureClosedMessage(win) {
 }
 
 // مداخلات أسبوع معين. القائد بيشوف مجموعته بس، والمشرف والأدمن بيشوفوا الكل.
+// المداخلة المخفية بتخرج من القائمة للكل ما عدا الأدمن، وبتفضل في الداتابيز للأبد.
 async function lectureEntries(user, weekDay) {
   if (user.role !== 'leader' && user.role !== 'supervisor' && user.role !== 'admin') return [];
   const rows = await db.prepare(
-      `SELECT b.*, u.name AS student_name, u.group_id AS student_group, g.name AS group_name
+      `SELECT b.*, u.name AS student_name, u.group_id AS student_group, g.name AS group_name,
+              hb.name AS hidden_by_name
        FROM lecture_benefits b
        JOIN users u ON u.id = b.student_id
        LEFT JOIN groups g ON g.id = u.group_id
+       LEFT JOIN users hb ON hb.id = b.hidden_by
        WHERE b.week_day = ?
        ORDER BY b.updated_at DESC, b.id DESC`
     )
     .all(weekDay);
-  if (user.role === 'leader') return rows.filter((r) => r.student_group && r.student_group === user.group_id);
-  return rows;
+  const scoped = user.role === 'leader' ? rows.filter((r) => r.student_group && r.student_group === user.group_id) : rows;
+  if (user.role === 'admin') return scoped;
+  return scoped.filter((r) => !r.hidden_at);
 }
 
-// آخر ١٠ جمع + عدد المداخلات في كل واحدة (لمنتقي الأسابيع عند القائد)
-async function lectureWeeks(user, currentFriday) {
-  const counts = new Map();
-  const rows = await db.prepare('SELECT week_day, COUNT(*) AS n FROM lecture_benefits GROUP BY week_day').all();
-  for (const r of rows) counts.set(r.week_day, Number(r.n) || 0);
-  const out = [];
-  for (let i = 0; i < 10; i++) {
-    const day = D.addDays(currentFriday, -7 * i);
-    out.push({ week_day: day, label: D.arabicDate(day), count: counts.get(day) || 0 });
+// أول أسبوع فتح فيه الباب: أول أسبوع متسجل في meta، أو أقدم مداخلة، أيهما أقدم.
+// ده اللي بيخلي الأسبوع اللي محدش كتب فيه يظهر في الأرشيف كمان.
+async function lectureFirstWeek(currentFriday) {
+  const row = await db.prepare("SELECT value FROM meta WHERE key = 'lecture_first_week'").get();
+  let first = row && row.value && D.isValidDay(row.value) ? row.value : null;
+  const min = await db.prepare('SELECT MIN(week_day) AS d FROM lecture_benefits').get();
+  if (min && min.d && (!first || min.d < first)) first = min.d;
+  if (!first) {
+    first = currentFriday;
+    await db.prepare("INSERT INTO meta (key, value) VALUES ('lecture_first_week', ?) ON CONFLICT (key) DO NOTHING").run(first);
   }
-  return out;
+  return first;
+}
+
+// أرشيف الأسابيع: كل أسبوع من أول واحد للأحدث، مفيش قطع ولا حد أقصى.
+// القائمة دايمًا لآخر أسبوع (أسبوع النهارده)، حتى لو القائد فاتح أسبوع قديم.
+async function lectureWeeks(user, latestFriday, selectedFriday) {
+  const latest = latestFriday;
+  let first = await lectureFirstWeek(latest);
+  if (selectedFriday && selectedFriday < first) first = selectedFriday;
+  const days = LECTURE.weekList(first, latest);
+  const counts = new Map();
+  // القائد بيعدّ مجموعته بس، والمشرف والأدمن بيعدّوا الكل
+  const byGroup = user.role === 'leader';
+  const rows = await db
+    .prepare(
+      `SELECT b.week_day, COUNT(*) AS n, SUM(CASE WHEN b.hidden_at IS NULL THEN 0 ELSE 1 END) AS hid
+       FROM lecture_benefits b JOIN users u ON u.id = b.student_id
+       ${byGroup ? 'WHERE u.group_id = ?' : ''}
+       GROUP BY b.week_day`
+    )
+    .all(...(byGroup ? [user.group_id] : []));
+  for (const r of rows) counts.set(r.week_day, { n: Number(r.n) || 0, hid: Number(r.hid) || 0 });
+  return days.map((day) => {
+    const c = counts.get(day) || { n: 0, hid: 0 };
+    const label = D.arabicDate(day);
+    return {
+      week_day: day,
+      label,
+      short: D.arabicDate(day, false),
+      month: D.arabicDate(day, false).split(' ').slice(1).join(' '),
+      count: c.n - c.hid,
+      total: user.role === 'admin' ? c.n : c.n - c.hid,
+      hidden: user.role === 'admin' ? c.hid : null,
+      is_current: day === (selectedFriday || latest),
+    };
+  });
 }
 
 // نفس الشكل بيتستخدم في /home وفي /lecture
@@ -1813,6 +1853,7 @@ async function lecturePayload(user, weekDay) {
     isha_time: win.isha_time,
     city: win.city,
     today: win.today,
+    next_week_label: D.arabicDate(D.addDays(win.friday, 7)),
     max_len: LECTURE.MAX_LEN,
   };
 
@@ -1829,9 +1870,15 @@ async function lecturePayload(user, weekDay) {
 
   const rows = await lectureEntries(user, win.friday);
   const students = await visibleStudents(user, 'all');
+  const isAdmin = user.role === 'admin';
   return {
     ...base,
-    counts: { wrote: rows.length, hidden: rows.filter((r) => r.anonymous).length, students: students.length },
+    counts: {
+      wrote: rows.filter((r) => !r.hidden_at).length,
+      hidden: rows.filter((r) => !r.hidden_at && r.anonymous).length,
+      removed: rows.filter((r) => r.hidden_at).length,
+      students: students.length,
+    },
     entries: rows.map((r) => ({
       id: r.id,
       body: r.body,
@@ -1839,10 +1886,13 @@ async function lecturePayload(user, weekDay) {
       // المداخلة المخفية: مفيش اسم ولا مجموعة، عشان محدش يوصل لصاحبها
       name: r.anonymous ? null : r.student_name,
       group_name: r.anonymous ? null : r.group_name || null,
+      hidden: !!r.hidden_at,
+      hidden_at: isAdmin ? isoUtc(r.hidden_at) : null,
+      hidden_by: isAdmin ? r.hidden_by_name || null : null,
       created_at: isoUtc(r.created_at),
       updated_at: isoUtc(r.updated_at),
     })),
-    weeks: await lectureWeeks(user, win.friday),
+    weeks: await lectureWeeks(user, LECTURE.latestFriday(base.today), win.friday),
   };
 }
 
@@ -1876,18 +1926,19 @@ router.post('/lecture', requireAuth, async (req, res) => {
   res.json({ ok: true, week_day: win.friday, updated: !!existing, anonymous: !!anonymous });
 });
 
-// القائد/المشرف/الأدمن بيمسحوا مداخلة مسيئة. صاحب المداخلة بيفضل متسجل في الداتابيز،
-// والمسح بيتم بالرقم، فمفيش أي شاشة بتعرض الاسم لو الطالب اختار إنه مخفي.
-router.delete('/lecture/:id', requireAuth, async (req, res) => {
+// مفيش مسح خالص: القائد/المشرف/الأدمن بيخفوا المداخلة المسيئة.
+// المداخلة بتفضل في الداتابيز للأبد، ومعاها مين أخفاها وامتى، والأدمن بس بيشوفها.
+router.post('/lecture/:id/hide', requireAuth, async (req, res) => {
   const user = req.user;
   if (user.role === 'student') return fail(res, 403, 'مش من صلاحيتك.');
   const row = await db
-    .prepare('SELECT b.id, u.group_id AS student_group FROM lecture_benefits b JOIN users u ON u.id = b.student_id WHERE b.id = ?')
+    .prepare('SELECT b.id, b.hidden_at, u.group_id AS student_group FROM lecture_benefits b JOIN users u ON u.id = b.student_id WHERE b.id = ?')
     .get(Number(req.params.id));
   if (!row) return fail(res, 404, 'المداخلة مش موجودة.');
   if (user.role === 'leader' && row.student_group !== user.group_id) return fail(res, 403, 'المداخلة دي مش في مجموعتك.');
-  await db.prepare('DELETE FROM lecture_benefits WHERE id = ?').run(row.id);
-  res.json({ ok: true });
+  if (row.hidden_at) return res.json({ ok: true, hidden: true, already: true });
+  await db.prepare("UPDATE lecture_benefits SET hidden_at = datetime('now'), hidden_by = ? WHERE id = ?").run(user.id, row.id);
+  res.json({ ok: true, hidden: true, already: false });
 });
 
 // المواد اتشالت من التطبيق (قرار المستخدم ١٥/١٢: التطبيق للمتابعة بس).
